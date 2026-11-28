@@ -108,6 +108,11 @@ trap 'anotar "" "✗ Cortado por timeout o señal a las $(date +%T). Log: $LOG";
     --disallowedTools "Bash(git push:*)" "Bash(*deploy-dev.sh*)" "Bash(sudo:*)" "Bash(systemctl:*)" \
     "Bash(terraform:*)" "Bash(aws:*)" "Bash(git -C $REPO:*)" \
     --output-format text) || echo "✗ el agente terminó con error (rc=$?)"
+  # Sin sesión el agente sale al instante: que el informe (y el aviso) digan la causa, no sólo «no escribió el informe»
+  # (del 17 al 28-Nov-2026 pasó así, sin que se notara).
+  if [ ! -s "$INFORME" ] && grep -qE "Failed to authenticate|OAuth session expired|Not logged in|Invalid API key" "$LOG"; then
+    anotar "✗ El agente no corrió: la sesión de Claude venció. Correr claude setup-token y guardarlo en $TOKEN_FILE (chmod 600)."
+  fi
   [ -s "$INFORME" ] || anotar "✗ El agente no escribió el informe. Ver el log: $LOG"
 
   # Lo que el agente dejó sin commitear no viaja: se descarta (queda dicho).

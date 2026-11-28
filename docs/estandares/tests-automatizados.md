@@ -235,6 +235,11 @@ claude setup-token                       # token de larga duración; guardarlo e
 Variables: `MANT_BUDGET_USD`, `MANT_HORAS`, `MANT_MODELO`, `MANT_DIR`. La señal de que corre es la fecha del último
 informe (`--estado`), igual que en el nocturno.
 
+**Lección (17 al 28-Nov-2026).** Sin el token de `claude setup-token`, la sesión del usuario venció y el agente salió al
+instante todos los días con `Failed to authenticate`: el informe decía sólo «no escribió el informe» y nadie revisó el
+rojo del nocturno del 25-Nov. Ahora la primera línea del informe dice que la sesión venció y cómo renovarla. La
+señal de que el mantenimiento anda no es que haya informe, es que diga qué se revisó.
+
 ---
 
 ## 5. Lo que NO hay que hacer al escribir un test o comparar resultados
@@ -255,6 +260,11 @@ informe (`--estado`), igual que en el nocturno.
    `timeout`), queda para siempre en `/tmp`, que es tmpfs y lo comparten otros proyectos: lleno, PGlite falla con
    `ENOSPC` y vitest se cuelga (§4.4, 10 y 11-Nov-2026). PID en el nombre y, al arrancar, borrar las de procesos que ya
    no existen (`test-support/global-tmp.ts`, `apps/web/e2e/servidor.mjs`).
+8. **Una fecha fija en un fixture que se compara con «hoy».** El contrato de `scripts/e2e-ai.mjs` vencía el
+   31/01/2027: desde el 25-Nov-2026 la alerta de renovación (vencimiento − 67 días) ya caía hoy, salía en el primer
+   barrido y la edición manual no la rearmaba, y el nocturno quedó en rojo cuatro noches con el mismo commit que antes
+   pasaba. Las fechas que el código mide contra el reloj van relativas a `Date.now()` (o con el reloj fijado en el
+   test); fijas, sólo las que nunca se comparan con hoy (una fecha inexistente como el 31 de febrero).
 
 ### 5.1 Suites que sólo existen en local
 

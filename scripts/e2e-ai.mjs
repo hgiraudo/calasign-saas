@@ -50,13 +50,21 @@ async function expectStatus(promise, status, msg) {
   throw new Error(`FALLÓ: ${msg}: se esperaba HTTP ${status} y la llamada salió bien`);
 }
 
+// Fechas del contrato relativas a hoy. Con fechas fijas (vence 31/01/2027, preaviso 60 + 7 días) la primera alerta
+// cayó en «hoy» desde el 25-Nov-2026: salía en el barrido de la extracción y la edición manual, con la alerta otra vez
+// para hoy, no la rearmaba (el QA nocturno quedó en rojo del 25 al 28-Nov).
+const isoInDays = (days) => new Date(Date.now() + days * 86400_000).toISOString().slice(0, 10);
+const dmy = (iso) => iso.split("-").reverse().join("/");
+const EFFECTIVE = isoInDays(-30);
+const EXPIRY = isoInDays(365);
+
 /** PDF de 2 páginas con texto real (Helvetica, ASCII). */
 function contractPdf() {
   const page1 = [
     "CONTRATO DE PRESTACION DE SERVICIOS",
     "EL CLIENTE: Banco Demo S.A.",
     "EL PROVEEDOR: Servicios Andinos SAS",
-    "El presente contrato tiene vigencia desde el 01/02/2026 y vence el 31/01/2027.",
+    `El presente contrato tiene vigencia desde el ${dmy(EFFECTIVE)} y vence el ${dmy(EXPIRY)}.`,
     "Se renovara automaticamente salvo preaviso de 60 dias de anticipacion.",
     "El precio mensual es de USD 1.500,50 mas impuestos.",
     "Jurisdiccion de los tribunales de Bogota.",
@@ -320,7 +328,7 @@ const sweep = await sender("POST", "/dev/ai/sweep");
 assert(sweep.extracted >= 1, `extracción automática al completarse (${JSON.stringify(sweep)})`);
 let meta = await sender("GET", `/v1/envelopes/${envelope.id}/ai/metadata`);
 assert(
-  meta.source === "ai" && meta.metadata.expiryDate === "2027-01-31" && meta.metadata.effectiveDate === "2026-02-01",
+  meta.source === "ai" && meta.metadata.expiryDate === EXPIRY && meta.metadata.effectiveDate === EFFECTIVE,
   `fechas extraídas: ${JSON.stringify(meta.metadata)}`,
 );
 assert(meta.metadata.amounts[0]?.value === 1500.5 && meta.metadata.amounts[0].currency === "USD", "monto y moneda");
@@ -328,7 +336,10 @@ assert(
   meta.metadata.parties.length === 2 && meta.metadata.noticePeriodDays === 60 && meta.metadata.autoRenewal === true,
   "partes, preaviso y renovación automática",
 );
-assert(meta.renewalAlertAt && meta.renewalAlertAt < "2027-01-31", `alerta programada antes del vencimiento (${meta.renewalAlertAt})`);
+assert(
+  meta.renewalAlertAt && meta.renewalAlertAt > isoInDays(0) && meta.renewalAlertAt < EXPIRY,
+  `alerta programada antes del vencimiento (${meta.renewalAlertAt})`,
+);
 step(`metadatos extraídos al completarse; alerta de renovación programada para ${meta.renewalAlertAt}`);
 
 // Una fecha que no existe se rechaza (JS la correría al 3 de marzo y la alerta se programaría sobre esa fecha).

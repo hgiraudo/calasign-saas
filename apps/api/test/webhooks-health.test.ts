@@ -33,6 +33,7 @@ let status = 200;
 let hits = 0;
 /** Se ejecuta en el receptor antes de responder (p. ej. cambiar la URL del endpoint mientras se entrega). */
 let onHit: (() => Promise<void>) | null = null;
+let responseBody = "ok";
 const log = { info() {}, warn() {}, error() {} };
 
 beforeAll(async () => {
@@ -52,7 +53,7 @@ beforeAll(async () => {
       hits++;
       await onHit?.();
       res.statusCode = status;
-      res.end("ok");
+      res.end(responseBody);
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -68,6 +69,7 @@ beforeEach(() => {
   hits = 0;
   status = 200;
   onHit = null;
+  responseBody = "ok";
 });
 
 /** Corre los avisos de desactivación encolados (como el worker de la cola "webhook"). */
@@ -906,5 +908,29 @@ describe("retención de entregas", () => {
     const ofDraft = await delivery(o.tenant, id, draft);
     expect((await app.inject({ method: "DELETE", url: `/v1/envelopes/${draft}`, headers: o.auth })).statusCode).toBe(204);
     expect(await db.one(`SELECT 1 FROM webhook_deliveries WHERE id = $1`, [ofDraft])).toBeNull();
+  });
+});
+
+describe("auditoría fase 2, bloque 5", () => {
+  it("F2-52: un byte NUL en la respuesta del receptor no llega a la base (Postgres lo rechaza y la entrega se repetía 8 veces)", async () => {
+    responseBody = "ok\u0000fin";
+    const r = await wh.postToCustomerUrl(`${base}/hook`, { "content-type": "application/json" }, "{}", 5000);
+    expect(r).toEqual({ status: 200, text: "okfin" });
+    // Lo que se guarda en last_response tiene que ser aceptado por la base.
+    expect((await db.one<{ t: string }>(`SELECT $1::text AS t`, [r.text]))?.t).toBe("okfin");
+  });
+
+  it("F2-54: si el chequeo de permisos falla, el próximo pedido lo vuelve a intentar (antes quedaba 60 s sin chequear)", async () => {
+    let calls = 0;
+    const failing = {
+      query: async () => {
+        calls++;
+        throw new Error("base caída");
+      },
+    } as unknown as Db;
+    const tenant = "00000000-0000-4000-8000-00000000f254";
+    await expect(wh.deactivateEndpointsWithoutPermission({ db: failing, log }, tenant)).rejects.toThrow("base caída");
+    await expect(wh.deactivateEndpointsWithoutPermission({ db: failing, log }, tenant)).rejects.toThrow("base caída");
+    expect(calls).toBe(2);
   });
 });

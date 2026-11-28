@@ -208,7 +208,9 @@ export async function postToCustomerUrl(
         let text = "";
         const done = () => {
           clearTimeout(deadline);
-          resolve({ status: res.statusCode ?? 0, text: text.slice(0, 2000) });
+          // Sin bytes NUL: Postgres no los acepta en una columna de texto, y al guardar la respuesta la entrega fallaba
+          // después de haber salido bien (y se repetía hasta agotar los intentos).
+          resolve({ status: res.statusCode ?? 0, text: text.slice(0, 2000).replaceAll("\u0000", "") });
         };
         res.setEncoding("utf8");
         res.on("data", (c: string) => {
@@ -518,16 +520,22 @@ export async function deactivateEndpointsWithoutPermission(d: Deps, tenantId: st
   if (!opts.force && now - (permissionCheckedAt.get(tenantId) ?? 0) < PERMISSION_CHECK_TTL_MS) return;
   if (permissionCheckedAt.size > 10_000) permissionCheckedAt.clear();
   permissionCheckedAt.set(tenantId, now);
-  const eps = await d.db.query<any>(
-    `SELECT ep.id, ep.url, ep.description, ep.created_by, ep.created_by_api_key, ep.oauth_client_id FROM webhook_endpoints ep
-      WHERE ep.tenant_id = $1 AND ep.active AND (ep.created_by_api_key IS NOT NULL OR ep.oauth_client_id IS NOT NULL) AND NOT ${ORPHANED_ORIGIN}`,
-    [tenantId],
-  );
-  for (const ep of eps) {
-    const perms = await originPermissions(d.db, tenantId, ep);
-    if (!perms) continue;
-    const missing = REQUIRED_PERMS.filter((p) => !perms.has(p));
-    if (missing.length) await autoDeactivate(d, tenantId, ep.id, "permission_lost", { missing });
+  try {
+    const eps = await d.db.query<any>(
+      `SELECT ep.id, ep.url, ep.description, ep.created_by, ep.created_by_api_key, ep.oauth_client_id FROM webhook_endpoints ep
+        WHERE ep.tenant_id = $1 AND ep.active AND (ep.created_by_api_key IS NOT NULL OR ep.oauth_client_id IS NOT NULL) AND NOT ${ORPHANED_ORIGIN}`,
+      [tenantId],
+    );
+    for (const ep of eps) {
+      const perms = await originPermissions(d.db, tenantId, ep);
+      if (!perms) continue;
+      const missing = REQUIRED_PERMS.filter((p) => !perms.has(p));
+      if (missing.length) await autoDeactivate(d, tenantId, ep.id, "permission_lost", { missing });
+    }
+  } catch (err) {
+    // El chequeo no terminó: no cuenta como hecho (si no, durante el TTL se seguía entregando sin volver a chequear).
+    if (permissionCheckedAt.get(tenantId) === now) permissionCheckedAt.delete(tenantId);
+    throw err;
   }
 }
 
@@ -986,7 +994,7 @@ export async function webhookRoutes(app: FastifyInstance, s: Services) {
     await refresh(a.tenantId);
     // Con el endpoint inactivo (pausado o desactivado por fallas, 410 o permisos) no sale: primero hay que reactivarlo.
     const endpointActive = async (db: Db) =>
-      Boolean((await db.one<any>(`SELECT active FROM webhook_endpoints WHERE id = $1`, [row.endpoint_id]))?.active);
+      Boolean((await db.one<any>(`SELECT active FROM webhook_endpoints WHERE id = $1 AND tenant_id = $2`, [row.endpoint_id, a.tenantId]))?.active);
     if (!(await endpointActive(s.db))) throw conflict("endpoint_inactive", "El webhook está desactivado: reactivalo para reintentar la entrega");
     // Pendiente con su reintento automático programado: se adelanta ese mismo trabajo (encolar otro mandaba el evento
     // dos veces). Si ya está en curso, o hay un reintento manual pedido, 409.

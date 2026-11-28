@@ -208,8 +208,8 @@ export async function notificationIntegrationRoutes(app: FastifyInstance, s: Ser
     const url = input.url ? validateIncomingWebhookUrl(input.url) : null;
     await s.db.query(
       `UPDATE notification_integrations SET name = COALESCE($2, name), url_enc = COALESCE($3, url_enc), url_hint = COALESCE($4, url_hint),
-         events = COALESCE($5, events), active = COALESCE($6, active), updated_at = now() WHERE id = $1`,
-      [r.id, input.name ?? null, url ? encrypt(url) : null, url ? hintOf(url) : null, input.events ?? null, input.active ?? null],
+         events = COALESCE($5, events), active = COALESCE($6, active), updated_at = now() WHERE id = $1 AND tenant_id = $7`,
+      [r.id, input.name ?? null, url ? encrypt(url) : null, url ? hintOf(url) : null, input.events ?? null, input.active ?? null, a.tenantId],
     );
     await auditFromRequest(s.db, req, a, "notification_integration.updated", {
       targetType: "notification_integration",
@@ -222,7 +222,7 @@ export async function notificationIntegrationRoutes(app: FastifyInstance, s: Ser
   app.delete<{ Params: { id: string } }>("/v1/notification-integrations/:id", { preHandler: auth }, async (req, reply) => {
     const a = req.auth!;
     const r = await load(a.tenantId, req.params.id);
-    await s.db.query(`DELETE FROM notification_integrations WHERE id = $1`, [r.id]);
+    await s.db.query(`DELETE FROM notification_integrations WHERE id = $1 AND tenant_id = $2`, [r.id, a.tenantId]);
     await auditFromRequest(s.db, req, a, "notification_integration.deleted", {
       targetType: "notification_integration",
       targetId: r.id,

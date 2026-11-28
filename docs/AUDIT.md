@@ -3,7 +3,7 @@
 > Rama `refactor/auditoria-20261128`, creada desde `main` en `70187ce` el 28-Nov-2026, en un worktree propio
 > (`~/cala/calasign-auditoria`: el checkout principal lo usan otras sesiones y los timers de QA y mantenimiento).
 > Este documento acumula todo lo que encuentre la auditoría. Estado: **Fases 0 (inventario) y 1 (código muerto)
-> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; y 3, firma y evidencia); las fases 3 a 7 todavía no empezaron.
+> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; 3, firma y evidencia; y 4, `packages/pdf`); las fases 3 a 7 todavía no empezaron.
 >
 > No reemplaza a los documentos que ya existen: la arquitectura está en [`ARQUITECTURA.md`](ARQUITECTURA.md), las
 > reglas en [`estandares/`](estandares/README.md) y el pentest interno anterior en
@@ -19,6 +19,7 @@
   - [2.2 Fase 2, bloque 1: infra y lib](#22-fase-2-bloque-1-appsapisrcinfra-y-appsapisrclib)
   - [2.3 Fase 2, bloque 2: acceso, sesiones e identidad](#23-fase-2-bloque-2-acceso-sesiones-e-identidad)
   - [2.4 Fase 2, bloque 3: firma y evidencia](#24-fase-2-bloque-3-firma-y-evidencia)
+  - [2.5 Fase 2, bloque 4: packages/pdf](#25-fase-2-bloque-4-packagespdf)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -459,6 +460,78 @@ evidencia, y en `certsign` la verificación de la firma contra los atributos y e
 
 QA de este bloque (28-Nov-2026): `qa.sh --e2e` verde en 1.067 s, con 1.405 tests de la API (5 nuevos).
 
+### 2.5 Fase 2, bloque 4: `packages/pdf`
+
+34 archivos, 8.830 líneas. Leí enteros `finalize.ts` y `docgen.ts` (sin hallazgos). Dos revisores de sólo lectura
+leyeron enteros, uno los parsers de entrada hostil (`revisions`, `sanitize`, `inspect`, `stream-budget`, `text-budget`,
+`encryption`, `pdfjs-run`, `pdfjs-worker`, `anchors`, `plain-text`, `text`, `images`, `ingest-limit`, `errors`) y el
+otro la criptografía (`validate`, `pki`, `cms`, `certcheck`, `sigalg`, `signatures`, `ltv`, `csc`, `provider`,
+`incremental`, `placeholder`, `external`, `archive`). Cada hallazgo suyo llegó con un script que lo reproduce; los que
+corregí los convertí en tests del paquete y los vi fallar antes del fix. No se revisaron `lab.ts` y `csc-mock.ts` (PKI
+y prestador de laboratorio, sólo para pruebas), `i18n.ts`, `layout.ts`, `index.ts`.
+
+Es el bloque con más hallazgos: es el código que recibe archivos de cualquiera.
+
+#### Corregido
+
+| # | Dónde | Severidad | Qué pasaba | Fix | Test |
+|---|---|---|---|---|---|
+| F2-34 | `inspect.ts:108` (carga con pdf-lib), `revisions.ts:845-858` (`readXrefStream`) | **crítico** | **Un PDF de 713 bytes tumbaba el proceso.** El lector de xref streams de pdf-lib crea una entrada por cada unidad que declara `/Index`, lea o no bytes: con `/W [0 0 0] /Index [0 2000000000]` y el stream vacío, agota la memoria (`FATAL ERROR … heap out of memory`, código 134, no atrapable). Entra por toda ruta que carga un PDF de afuera: subida de documentos, adjuntos del firmante, validador público. Reproducido con 3.000.000 (3 s y ~600 MB) y, por el revisor, con el caso que mata el proceso | Las entradas declaradas tienen que entrar en los bytes del stream (`xrefStreamFits`), en el lector de pdf-lib (parche en `stream-budget.ts`, junto al tope de descompresión que ya existía) y en el lector propio | `test/auditoria-parsers.test.ts`: tres variantes de `/W`, por `preparePdfUpload` y `validatePdf`, con techo de tiempo y de memoria. Después del fix, el script del caso de 2.000.000.000 responde en 64 ms |
+| F2-35 | `pki.ts:300` (`statusFromOcsp`) | **alto** | **Un OCSP «good» forjado tapaba una revocación.** La respuesta se elegía sólo por número de serie; pkijs acepta al respondedor si coincide con el emisor que declara el CertID, sin exigir que ese emisor sea el del certificado consultado. El titular de un certificado revocado (o cualquier otro titular de la misma CA) firmaba él mismo un OCSP «good» para su serial, lo metía en el DSS del PDF, y el validador mostraba «no revocado» y «de confianza» aunque el mismo PDF trajera la CRL genuina que lo revoca. La misma función decide si un firmante puede firmar con su certificado | La respuesta tiene que traer el CertID del emisor consultado (hash de su nombre y de su clave) | `test/auditoria-validacion.test.ts`: con la CRL genuina más el OCSP forjado por el revocado o por un tercero, el informe da `revoked`; el OCSP de la CA sigue valiendo |
+| F2-36 | `validate.ts:390-398` | **alto** | **Bloqueo del validador público con un PDF sin firmas.** El DSS limitaba la cantidad de elementos (300) pero no su tamaño: cada «certificado» de 30 KB con ~10.000 nodos ASN.1 cuesta ~200 ms de parseo, sincrónico y antes de mirar ninguna firma. 40 elementos: 7,8 s en mi corrida; 300, más de un minuto (extrapolado) | Tope por elemento y total para certificados (8 KB, 256 KB) y OCSP (16 KB, 512 KB), y a lo sumo 40 CRL; lo que no entra se ignora, empezando por lo más viejo | Mismo archivo, caso de 40 elementos con techo de 2 s |
+| F2-37 | `sanitize.ts:299` (`regenerateAppearances`) | **alto** | **Un campo de formulario multilínea largo bloqueaba la API.** pdf-lib busca el tamaño de fuente partiendo el texto entero en cada intento: 4.000 caracteres, 5 s; 8.000 (un archivo de 9 KB), 30 s. Pasa al subir un PDF y también al sellar | Por encima de 1.000 caracteres no se regenera la apariencia: se conserva la guardada o, si no hay, la subida se rechaza con `pdf_form_unsupported` | `test/auditoria-parsers.test.ts`, «formulario con un campo de texto multilínea largo» |
+| F2-38 | `images.ts:23-27` (`assertPngSize`) | **alto** | **Un PNG animado de 524 bytes ocupaba 1 GB y bloqueaba 5 s** (medido por el revisor). El tope de píxeles miraba sólo el encabezado (1×1), y el decodificador procesa cada cuadro con el tamaño que declara antes de avisar que no admite animaciones. Se llega con un link de firmante: la imagen de la firma o un adjunto | Se rechaza por los chunks de animación, sin decodificar | Mismo archivo, «PNG animado (APNG)» |
+| F2-39 | `sanitize.ts:248,424` | **alto** | **Lo que ve el firmante no era lo que se sellaba (SEG-05).** pdf.js resuelve `/Annots` heredado del nodo `/Pages` y lo dibuja; el saneamiento y el copiado del sellado sólo miran las anotaciones de cada página. Un sello que tapa «Precio: 100» con «Precio: 999» se veía al firmar y no quedaba en el PDF sellado; y un link con JavaScript o un adjunto colgados de ahí no pasaban por la limpieza | Se borran `/Annots` y `/AA` de los nodos intermedios del árbol de páginas antes de limpiar | Mismo archivo, «anotaciones heredadas de /Pages» |
+| F2-40 | `incremental.ts:185-188,202`, `finalize.ts:485-491` | medio | **Los textos del diccionario de firma iban sin escapar.** El nombre del firmante (el CN de su certificado), el de la organización, el nombre del producto y la URL de soporte de la marca se escribían como string literal de PDF sin escapar paréntesis ni barras. Un paréntesis sin cerrar dejaba la firma o el sello ilegibles sin ningún error; uno puesto a propósito agregaba claves al diccionario (un motivo y una fecha falsos, que el validador leía) | En las firmas incrementales, strings en hexadecimal; en el sello de plataforma (lo arma `@signpdf`), se escapan antes | `test/auditoria-validacion.test.ts`, dos grupos de «diccionario de firma» |
+| F2-41 | `validate.ts:453-456` | medio | **Un sello de tiempo de documento firmado por cualquiera salía «De confianza».** La cadena de un DocTimeStamp se evaluaba a la fecha que declara el propio token y sin exigir que lo firme una TSA (EKU `timeStamping`): servía el certificado de cualquier persona de una CA de confianza, incluso vencido, eligiendo la fecha | La cadena de un sello de documento sólo cuenta como de confianza si el sello lo es | Mismo archivo, «sello de documento» |
+| F2-42 | `pki.ts:180,203` (`fetchOcsp`, `fetchCrl`) | medio | **Sin tope de URLs de OCSP y CRL por certificado.** Un certificado con 300 de cada una generaba 600 pedidos en serie con 10 s de espera cada uno (hasta 100 minutos), al llevar un sello a B-LT con la cadena del certificado de un firmante o en el validador con revocación en línea | A lo sumo 3 URLs de cada tipo por certificado | Mismo archivo, «tope de URLs» |
+| F2-43 | `sanitize.ts:218,224,860` | bajo | `push(...arreglo)` con un arreglo de más de ~125.000 elementos tira `RangeError`, que no es un error tipado: un PDF con un `/Annots` o cualquier arreglo de ese tamaño daba 500 | Bucle en vez de spread | `test/auditoria-parsers.test.ts`, «arreglos enormes» |
+
+Cambios de comportamiento observable: se rechazan los PNG animados, los `.pdf` cuyo xref stream declara más de lo que
+trae, y los formularios con un campo multilínea de más de 1.000 caracteres sin apariencia guardada; las anotaciones
+heredadas de `/Pages` desaparecen del documento guardado; el validador ignora elementos del DSS por encima de los
+topes, deja de dar por buena una respuesta OCSP que no es del emisor y deja de marcar «de confianza» un sello de
+documento que no es de una TSA; el nombre y el motivo de las firmas nuevas se escriben en hexadecimal.
+
+#### Encontrado y no corregido
+
+| # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
+|---|---|---|---|---|
+| F2-44 | `revisions.ts:1063-1064`, `:1011`, `:962-967`, `:1072-1074` | **alto** | **Tres formas de modificar un PDF después de una firma que el detector da por inocuas** (`evidence_only`), todas reproducidas por el revisor con pdf.js mostrando «ORIGINAL» en la revisión firmada y «ALTERADO» en el documento completo: (a) reemplazar un objeto por uno con `/Type /ObjStm` o `/XRef`, que el detector saltea; (b) un archivo híbrido cuyo `/XRefStm` tiene su propio `/Prev`, que no se sigue; (c) cuatro variantes de xref que el lector propio no puede leer y pdf.js sí (espacios o un comentario antes del objeto, `/Prev` a sí mismo, entradas sin relleno): «no pude leer» se toma como «sin diferencias», y `inspectPdf` además deja de marcar el archivo como ambiguo. No afecta a los documentos que se suben para firmar, que se reescriben enteros; sí a la validación de PDFs ya firmados y a `inspectPdf` (repositorio de acuerdos, MCP) | Es el corazón del detector de ataques a PDFs firmados (1.161 líneas, con su propia batería de tests). Corregirlo bien es recorrer el xref con las mismas reglas que pdf.js y fallar cerrado ante lo que no se puede leer; hacerlo a las apuradas arriesga falsos positivos en PDFs legítimos. Decisión D-14 |
+| F2-45 | `pki.ts:219,425` | medio | **Las CRL reales de más de ~50 KB no se pueden leer.** asn1js corta en 10.000 nodos y una CRL usa ~7 por entrada: con 1.500 certificados revocados ya falla. Para una CA sin OCSP, un certificado revocado queda «sin comprobar»; el validador lo avisa, pero la firma con certificado deja firmar con el aviso «la autoridad certificante no respondió», que no es lo que pasó. El tope de 5 MB es inalcanzable | Hace falta un lector de CRL propio y acotado, o parsear fuera del hilo: decisión D-14 |
+| F2-46 | `ltv.ts:91-102` | medio | Al llevar un sello a B-LT, cualquier respuesta OCSP «successful» se incrusta sin verificar firma, serial ni estado, y el certificado se da por cubierto: no se prueba la CRL ni se informa el faltante | Recomendado: aceptar el OCSP sólo si `statusFromOcsp` devuelve un estado para ese certificado |
+| F2-47 | `sanitize.ts:428-434` | medio | Una anotación que no es un campo, marcada «no ver en pantalla» e «imprimir» (`/F 36`), sobrevive al saneamiento: el firmante no la ve y el PDF sellado impreso sí la muestra | Recomendado: quitar las anotaciones ocultas o sin vista, como ya se hace con los campos. Va con D-14 (es SEG-05) |
+| F2-48 | `stream-budget.ts:78-88`, `text-budget.ts:57-63` | medio | Un stream comprimido que termina en un bloque dañado no descuenta del tope de descompresión: 20 streams en 2,45 MB ocupan 6,9 s (medido por el revisor); con el máximo de subida serían más de un minuto por archivo (extrapolado) | Recomendado: descontar lo producido aunque la descompresión termine en error |
+| F2-49 | `sanitize.ts:754-784` (`closeMarkedContent`) | medio | El tope de 32 MB es por formulario y no por documento: un PDF de 3 KB con 6 formularios ocupa 8,9 s del worker de sellado (medido por el revisor) | Recomendado: un presupuesto total por documento |
+| F2-50 | `validate.ts:125-142,155`, `:516-519` | bajo | El validador no marca como débil una firma RSA-PSS con SHA-1 (el hash va en los parámetros) ni mira el uso de clave del firmante: una firma hecha con el certificado de una TSA sale de confianza sin avisos | Recomendado |
+| F2-51 | `sanitize.ts` (`stripActiveContent`) | bajo | Residuos que pdf.js no ejecuta: `/Names /AlternatePresentations` y `/Renditions`, enlaces `javascript:` y `file:`, `/PA` con Launch, `/URI /Base` | Recomendado: dejar en `/Names` sólo `/Dests` y restringir los enlaces a http, https y mailto |
+
+#### Sospechas sin confirmar (de los revisores; no las verifiqué)
+
+- El nonce del pedido a la TSA (`cms.ts:179-187`) sale con un entero no mínimo 1 de cada 256 veces; si alguna TSA lo
+  rechaza, sería una caída esporádica a un sello sin fecha.
+- La construcción de cadenas (`pki.ts:148-175`) no aplica `pathLenConstraint` ni `nameConstraints`; sólo importa con
+  una CA subordinada que emite mal.
+- El espacio reservado para la firma (24 o 32 KB) se controla después de firmar: con una cadena larga más un token
+  grande, cada reintento gastaría otra firma del prestador.
+- `statusFromCrl` no mira CRL particionadas ni delta.
+- `revisions.ts:34-55`: recursión sin tope en `Canon.of`.
+- `images.ts:35-38`: la cola de decodificaciones no tiene tope ni tiempo de espera.
+- `docgen.ts:297,302`: una tabla con más de ~120.000 filas haría fallar un `Math.max(...filas)` con un 500; no
+  verifiqué si el motor de plantillas corta antes.
+
+#### Sin hallazgos
+
+`finalize.ts` y `docgen.ts` (míos). Según los revisores: en `validate.ts`, la cobertura del ByteRange, el contenido
+firmado, la atadura del certificado y las anclas de confianza (el DSS no aporta anclas); `cms.ts` (atributos firmados,
+verificación de la firma del proveedor y del token de la TSA antes de incrustarlo); `certcheck.ts`; `sigalg.ts`;
+`signatures.ts`; `csc.ts` (la firma devuelta se verifica contra el certificado y el hash pedidos; PIN y SAD fuera de
+los errores); `external.ts`; `placeholder.ts`; `encryption.ts`; `pdfjs-run.ts` (proceso hijo con tope de tiempo y
+SIGKILL); `ingest-limit.ts`; y de `sanitize.ts`, la quita de JavaScript, acciones, adjuntos y capas en las formas
+comunes y en las indirectas o con escapes.
+
+QA de este bloque (28-Nov-2026): `qa.sh --e2e` verde en 1.113 s; la suite de `packages/pdf` pasa de 202 a 218 tests. Mutation testing de pdf: 38,93 (piso 38; sólo muta `signatures.ts`, que no cambió).
+
 ---
 
 ## 3. Requiere decisión
@@ -480,3 +553,4 @@ Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
 | D-11 | **Abandonar la verificación de identidad consume un intento (F2-17, F2-18).** Tratar `expired` y `abandoned` del proveedor como vencimiento sin intento | Cambia qué eventos quedan en la evidencia y cuándo se bloquea a un firmante: es una regla de producto |
 | D-12 | **Sobres trabados en `finalizing` y eventos que faltan (F2-26, F2-27, F2-28).** Permitir anular un sobre cuya finalización falló sin arreglo posible (y mostrarlo en la web), y registrar en la evidencia que se quitó el sello de empresa o un adjunto | Cambia la máquina de estados del sobre, la API pública y qué eventos tiene la evidencia; anular un sobre que todos firmaron avisa a los firmantes |
 | D-13 | **Índices para la pasada de archivos huérfanos (F2-33).** Una migración con índices en `documents(file_id)` y las otras tres columnas, o correr la pasada una vez por hora | Es un cambio de esquema |
+| D-14 | **Detector de cambios después de una firma y lectura de CRL grandes (F2-44, F2-45, F2-47).** Rehacer el recorrido del xref de `revisions.ts` con las reglas de pdf.js y que falle cerrado; un lector de CRL acotado; quitar las anotaciones que sólo se ven al imprimir | Son los tres cambios de más riesgo de falsos positivos sobre PDFs legítimos: conviene hacerlos como un trabajo aparte, con su batería de PDFs reales, y no dentro de una pasada de auditoría |

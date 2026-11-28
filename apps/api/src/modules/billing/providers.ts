@@ -37,6 +37,18 @@ export function stripeForm(params: Record<string, unknown>): string {
   return out.join("&");
 }
 
+/**
+ * Lo que devuelve un alta de checkout o de suscripción. Una respuesta 2xx sin id o sin URL (un proxy o una página de
+ * mantenimiento que contesta 200 sin JSON) es una falla del proveedor: si no, el cobro quedaba "con checkout creado" y
+ * sin checkout, y el cliente recibía una respuesta sin a dónde ir a pagar.
+ */
+function createdCheckout(provider: "stripe" | "mercadopago", id: unknown, url: unknown): { id: string; url: string } {
+  if (typeof id !== "string" || !id || typeof url !== "string" || !url) {
+    throw new ProviderError(provider, 502, `${provider === "stripe" ? "Stripe" : "Mercado Pago"} respondió sin el id o la URL del checkout`);
+  }
+  return { id, url };
+}
+
 async function stripe(path: string, params: Record<string, unknown> | null, method = "POST", idempotencyKey?: string): Promise<any> {
   const key = config.billing.stripe.secretKey;
   if (!key) throw new ProviderError("stripe", 503, "Stripe no está configurado (STRIPE_SECRET_KEY)");
@@ -101,7 +113,7 @@ export async function stripeCreatePaymentCheckout(p: {
     "POST",
     p.idempotencyKey,
   );
-  return { id: s.id, url: s.url };
+  return createdCheckout("stripe", s.id, s.url);
 }
 
 /** Estado de una sesión de Checkout: open (cobrable), complete o expired. */
@@ -155,7 +167,7 @@ export async function stripeCreateSubscriptionCheckout(p: {
       },
     ],
   });
-  return { id: s.id, url: s.url };
+  return createdCheckout("stripe", s.id, s.url);
 }
 
 /**
@@ -246,7 +258,7 @@ export async function mpCreatePreference(p: {
     auto_return: "approved",
     payer: p.payerEmail ? { email: p.payerEmail } : undefined,
   });
-  return { id: r.id, url: isMpTest() && r.sandbox_init_point ? r.sandbox_init_point : r.init_point };
+  return createdCheckout("mercadopago", r.id, isMpTest() && r.sandbox_init_point ? r.sandbox_init_point : r.init_point);
 }
 
 /** Vence una preferencia de Checkout Pro: el link deja de aceptar pagos. */
@@ -321,7 +333,7 @@ export async function mpCreatePreapproval(p: {
     status: "pending",
     auto_recurring: { frequency: 1, frequency_type: "months", transaction_amount: p.amount, currency_id: p.currency },
   });
-  return { id: r.id, url: r.init_point };
+  return createdCheckout("mercadopago", r.id, r.init_point);
 }
 
 export async function mpGetPreapproval(

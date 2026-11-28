@@ -292,3 +292,51 @@ describe("POST /v1/envelopes idempotente con firmantes embebidos", () => {
     expect(third.json().signingUrlsHint).toContain("signing-url");
   }, 60_000);
 });
+
+describe("auditoría fase 2, bloque 5: respuesta 2xx del proveedor sin id ni URL", () => {
+  it("F2-56: un 200 que no es JSON al crear el checkout es un error del proveedor (antes: checkout sin id ni URL)", async () => {
+    const p = await import("../src/modules/billing/providers");
+    const real = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("<html>mantenimiento</html>", { status: 200 })) as typeof fetch;
+    try {
+      await expect(
+        p.stripeCreatePaymentCheckout({
+          amount: 10,
+          currency: "USD",
+          description: "x",
+          successUrl: "https://a.test/s",
+          cancelUrl: "https://a.test/c",
+          metadata: { paymentId: "p1" },
+        }),
+      ).rejects.toMatchObject({ status: 502 });
+      await expect(
+        p.mpCreatePreference({
+          title: "x",
+          amount: 10,
+          currency: "ARS",
+          externalReference: "pay:1",
+          notificationUrl: "https://a.test/w",
+          successUrl: "https://a.test/s",
+          failureUrl: "https://a.test/c",
+        }),
+      ).rejects.toMatchObject({ status: 502 });
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+});
+
+describe("auditoría fase 2, bloque 5: corrección que quita al pagador", () => {
+  it("F2-55: con el cobro ya pagado no se puede quitar al pagador (el borrado en cascada se llevaba el cobro)", async () => {
+    const s = await setup({ payStatus: "paid" });
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/envelopes/${s.envelope}/corrections`,
+      headers: auth,
+      payload: { addRecipients: [{ role: "approver", name: "Nueva", email: "nueva@x.test" }], removeRecipientIds: [s.recipient] },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe("recipient_is_payer");
+    expect(await db.one(`SELECT 1 FROM envelope_payments WHERE envelope_id = $1 AND status = 'paid'`, [s.envelope])).toBeTruthy();
+  });
+});

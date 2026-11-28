@@ -39,6 +39,8 @@ export function randomToken(bytes = 32): string {
 // ───────────── Contraseñas (scrypt) ─────────────
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+/** Largo mínimo de la clave derivada guardada (hashPassword guarda 32 bytes). */
+const MIN_PASSWORD_KEY_BYTES = 16;
 
 export async function hashPassword(pw: string): Promise<string> {
   const salt = randomBytes(16);
@@ -49,8 +51,17 @@ export async function hashPassword(pw: string): Promise<string> {
 export async function verifyPassword(pw: string, stored: string): Promise<boolean> {
   const [alg, N, r, p, salt, key] = stored.split("$");
   if (alg !== "scrypt") return false;
+  // Un valor guardado truncado o mal formado no verifica nunca. Con la clave vacía, scrypt devolvía 0 bytes y comparar
+  // dos vacíos daba true (cualquier contraseña entraba); con partes faltantes o parámetros inválidos, un 500.
+  if (!salt || !key) return false;
   const expected = Buffer.from(key, "base64");
-  const got = await scrypt(pw, Buffer.from(salt, "base64"), expected.length, { N: Number(N), r: Number(r), p: Number(p), maxmem: SCRYPT.maxmem });
+  if (expected.length < MIN_PASSWORD_KEY_BYTES) return false;
+  let got: Buffer;
+  try {
+    got = await scrypt(pw, Buffer.from(salt, "base64"), expected.length, { N: Number(N), r: Number(r), p: Number(p), maxmem: SCRYPT.maxmem });
+  } catch {
+    return false;
+  }
   return timingSafeEqual(expected, got);
 }
 
@@ -115,6 +126,11 @@ export function encryptBytes(plain: Uint8Array): Uint8Array {
   return new Uint8Array(Buffer.concat([iv, c.getAuthTag(), enc]));
 }
 
+/**
+ * Inversa de encryptBytes. Sin llamadas en el código de producto, a propósito: lo único que se cifra así son las fotos
+ * de la verificación de identidad (identity/kyc.ts), que la aplicación guarda y no vuelve a leer (queda su hash como
+ * evidencia). Está para recuperar una a mano ante un pedido formal; ver docs/VERIFICACION-IDENTIDAD.md, «Ciclo de vida».
+ */
 export function decryptBytes(payload: Uint8Array): Uint8Array {
   const b = Buffer.from(payload);
   // authTagLength: sin él Node acepta un tag más corto (un payload truncado) y un tag corto se falsifica por fuerza bruta.

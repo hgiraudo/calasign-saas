@@ -167,6 +167,29 @@ describe("contraseñas (scrypt)", () => {
     expect(await u.verifyPassword("vieja-clave-124", stored)).toBe(false);
   });
 
+  it("un hash guardado truncado o mal formado nunca verifica (antes: clave vacía = cualquier contraseña; partes faltantes = 500)", async () => {
+    const u = await withKey();
+    const salt = Buffer.alloc(16, 3).toString("base64");
+    // Con la clave vacía scrypt devolvía 0 bytes y la comparación de dos vacíos daba true.
+    expect(await u.verifyPassword("cualquiera", `scrypt$1024$4$2$${salt}$`)).toBe(false);
+    expect(await u.verifyPassword("", `scrypt$1024$4$2$${salt}$`)).toBe(false);
+    const short = scryptSync("clave-corta-1", Buffer.alloc(16, 3), 8, { N: 1024, r: 4, p: 2 }).toString("base64");
+    expect(await u.verifyPassword("clave-corta-1", `scrypt$1024$4$2$${salt}$${short}`)).toBe(false);
+    // El mínimo es 16 bytes: una clave de 16 sigue verificando.
+    const min = scryptSync("clave-corta-1", Buffer.alloc(16, 3), 16, { N: 1024, r: 4, p: 2 }).toString("base64");
+    expect(await u.verifyPassword("clave-corta-1", `scrypt$1024$4$2$${salt}$${min}`)).toBe(true);
+    for (const stored of [
+      "scrypt",
+      "scrypt$1024$4$2",
+      `scrypt$1024$4$2$${salt}`,
+      "scrypt$$$$$",
+      `scrypt$x$y$z$${salt}$${salt}`,
+      `scrypt$0$4$2$${salt}$${salt}`,
+    ]) {
+      expect(await u.verifyPassword("cualquiera", stored), stored).toBe(false);
+    }
+  });
+
   it("otro algoritmo: false sin calcular nada", async () => {
     const u = await withKey();
     const stored = await u.hashPassword("x-cualquiera");

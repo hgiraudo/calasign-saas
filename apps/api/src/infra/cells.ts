@@ -105,8 +105,11 @@ export function parseCells(json: string | undefined | null, defaults = { storage
     dir: resolve(defaults.dataDir, "blobs"),
   };
   if (!json || !json.trim()) {
-    const cat = CELL_CATALOG.find((c) => c.id === defaults.defaultId);
-    return [{ id: defaults.defaultId, label: cat?.label ?? defaults.defaultId, region: defaults.storage.driver === "s3" ? defaults.storage.region : cat?.region ?? null, storage: legacyStorage, baseUrl: null, default: true }];
+    // El id de la celda por defecto va literal al SQL de los barridos (servedCellsSql): se valida como los de CELLS.
+    const defaultId = defaults.defaultId || "us";
+    if (!ID_RE.test(defaultId)) throw new Error(`DEFAULT_CELL: id de celda inválido "${defaultId}"`);
+    const cat = CELL_CATALOG.find((c) => c.id === defaultId);
+    return [{ id: defaultId, label: cat?.label ?? defaultId, region: defaults.storage.driver === "s3" ? defaults.storage.region : cat?.region ?? null, storage: legacyStorage, baseUrl: null, default: true }];
   }
   let raw: any;
   try {

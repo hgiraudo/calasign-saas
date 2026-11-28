@@ -56,6 +56,18 @@ describe("celdas", () => {
     expect(cellsMod.cellById("br").id).toBe("br");
   });
 
+  it("DEFAULT_CELL se valida como los ids de CELLS (va literal al SQL de los barridos): inválido falla, vacío es us", () => {
+    const defaults = (defaultId: string) => ({
+      storage: { driver: "local" as const, bucket: "", prefix: "", region: "us-east-1" },
+      dataDir: "/data",
+      defaultId,
+    });
+    expect(() => cellsMod.parseCells(undefined, defaults("us' OR '1'='1"))).toThrow(/DEFAULT_CELL/);
+    expect(() => cellsMod.parseCells(undefined, defaults("US"))).toThrow(/DEFAULT_CELL/);
+    expect(cellsMod.parseCells(undefined, defaults(""))[0].id).toBe("us");
+    expect(cellsMod.parseCells(undefined, defaults("br"))[0].id).toBe("br");
+  });
+
   it("CELLS inválido falla al arrancar", () => {
     expect(() => cellsMod.parseCells("{nope")).toThrow(/JSON/);
     expect(() => cellsMod.parseCells(JSON.stringify({ "MAL ID": {} }))).toThrow(/inválido/);

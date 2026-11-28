@@ -182,10 +182,13 @@ export async function buildSignaturePlaceholderIncremental(
   };
   if (o.type === "Sig") {
     sigFields.M = PDFString.fromDate(new Date());
-    if (o.reason) sigFields.Reason = PDFString.of(o.reason);
-    if (o.name) sigFields.Name = PDFString.of(o.name);
-    if (o.location) sigFields.Location = PDFString.of(o.location);
-    if (o.contactInfo) sigFields.ContactInfo = PDFString.of(o.contactInfo);
+    // En hexadecimal (UTF-16BE): PDFString.of no escapa los paréntesis ni la barra invertida, y estos textos vienen de afuera (el CN del certificado
+    // del firmante, el nombre de la organización). Un paréntesis sin cerrar dejaba la firma ilegible, y uno puesto a
+    // propósito agregaba claves (/Reason, /M) al diccionario.
+    if (o.reason) sigFields.Reason = PDFHexString.fromText(o.reason);
+    if (o.name) sigFields.Name = PDFHexString.fromText(o.name);
+    if (o.location) sigFields.Location = PDFHexString.fromText(o.location);
+    if (o.contactInfo) sigFields.ContactInfo = PDFHexString.fromText(o.contactInfo);
   }
   const sigDict = ctx.obj({}) as PDFDict;
   for (const [k, v] of Object.entries(sigFields)) sigDict.set(PDFName.of(k), v);
@@ -199,7 +202,7 @@ export async function buildSignaturePlaceholderIncremental(
     FT: "Sig",
     Rect: rect,
     V: sigRef,
-    T: PDFString.of(o.fieldName),
+    T: PDFHexString.fromText(o.fieldName),
     F: 132,
     P: page.ref,
   }) as PDFDict;

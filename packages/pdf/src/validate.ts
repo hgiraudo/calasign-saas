@@ -368,6 +368,32 @@ export const MAX_VALIDATE_SIGNATURES = 50;
  */
 export const MAX_DSS_ITEMS = 300;
 export const MAX_CRL_BYTES = 5 * 1024 * 1024;
+/**
+ * Topes de tamaño del DSS. La cantidad sola no acota el costo: el parseo ASN.1 cuesta por nodo (~23 µs) y un nodo ocupa
+ * 2 bytes, así que 300 "certificados" de 30 KB eran más de un minuto con el hilo ocupado, sin una sola firma en el PDF.
+ * Un certificado real pesa 1 a 3 KB y una respuesta OCSP con su respondedor, menos de 8 KB. Lo que no entra se ignora
+ * (como las CRL demasiado grandes), empezando por lo más viejo.
+ */
+export const MAX_DSS_CERT_BYTES = 8 * 1024;
+export const MAX_DSS_CERTS_TOTAL_BYTES = 256 * 1024;
+export const MAX_DSS_OCSP_BYTES = 16 * 1024;
+export const MAX_DSS_OCSPS_TOTAL_BYTES = 512 * 1024;
+/** Cada CRL que se lee cuesta hasta ~0,3 s (asn1js corta en 10.000 nodos): se miran las más recientes. */
+export const MAX_DSS_CRLS = 40;
+
+/** Los elementos más recientes (los últimos) que entran en el tope por elemento y en el total, en su orden original. */
+function keepRecentWithin(items: Uint8Array[], maxEach: number, maxTotal: number): Uint8Array[] {
+  const kept: Uint8Array[] = [];
+  let total = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const d = items[i];
+    if (d.length > maxEach) continue;
+    if (total + d.length > maxTotal) break;
+    total += d.length;
+    kept.push(d);
+  }
+  return kept.reverse();
+}
 export const MAX_CERT_POOL = 300;
 
 async function validatePdfUnbudgeted(pdf: Uint8Array, opts: ValidateOptions): Promise<ValidationReport> {
@@ -378,9 +404,9 @@ async function validatePdfUnbudgeted(pdf: Uint8Array, opts: ValidateOptions): Pr
   // sobre sin poder renovarse nunca más. Se usan los más recientes (los últimos) y se ignoran las CRL demasiado grandes.
   const dss: PdfDss | null = rawDss
     ? {
-        certs: rawDss.certs.slice(-MAX_DSS_ITEMS),
-        ocsps: rawDss.ocsps.slice(-MAX_DSS_ITEMS),
-        crls: rawDss.crls.filter((c) => c.length <= MAX_CRL_BYTES).slice(-MAX_DSS_ITEMS),
+        certs: keepRecentWithin(rawDss.certs.slice(-MAX_DSS_ITEMS), MAX_DSS_CERT_BYTES, MAX_DSS_CERTS_TOTAL_BYTES),
+        ocsps: keepRecentWithin(rawDss.ocsps.slice(-MAX_DSS_ITEMS), MAX_DSS_OCSP_BYTES, MAX_DSS_OCSPS_TOTAL_BYTES),
+        crls: rawDss.crls.filter((c) => c.length <= MAX_CRL_BYTES).slice(-MAX_DSS_CRLS),
       }
     : null;
   const anchorsDer = opts.trustAnchors ?? [];
@@ -450,9 +476,15 @@ async function validatePdfUnbudgeted(pdf: Uint8Array, opts: ValidateOptions): Pr
           timestamp: ts,
           integrity: tsIntegrity,
           // Como en las firmas: sin integridad no se arma la cadena (un sello que no verifica no puede quedar "confiable").
+          // Y la cadena sólo cuenta como de confianza si el sello lo es (verifyToken: firmado por una TSA, con EKU
+          // timeStamping y vigente): si no, un token firmado con el certificado de cualquier persona de una CA de confianza,
+          // con la fecha que eligiera, quedaba "De confianza" (la cadena se evalúa a la fecha que declara el propio token).
           chain:
             signer && tsIntegrity.valid
-              ? await chainReport(signer, pool, anchors, dss, opts, new Date(ts.time), weak, "tsa")
+              ? {
+                  ...(await chainReport(signer, pool, anchors, dss, opts, new Date(ts.time), weak, "tsa")),
+                  ...(ts.trusted ? {} : { trusted: false }),
+                }
               : { trusted: false, anchor: null, entries: [] },
           level: null,
           ...weakOf(),

@@ -176,8 +176,14 @@ export async function buildChain(leaf: pkijs.Certificate, pool: pkijs.Certificat
 
 export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
+/**
+ * URLs de OCSP o de CRL que se prueban por certificado. Las pone quien emitió el certificado (o quien lo armó): con
+ * cientos, cada consulta eran cientos de pedidos en serie con 10 s de espera cada uno. Las CA reales publican una o dos.
+ */
+const MAX_REVOCATION_URLS = 3;
+
 export async function fetchOcsp(cert: pkijs.Certificate, issuer: pkijs.Certificate, fetcher: Fetcher = fetch): Promise<Uint8Array | null> {
-  for (const url of certUrls(cert).ocsp) {
+  for (const url of certUrls(cert).ocsp.slice(0, MAX_REVOCATION_URLS)) {
     try {
       const req = new pkijs.OCSPRequest();
       await req.createForCertificate(cert, { hashAlgorithm: "SHA-1", issuerCertificate: issuer });
@@ -200,7 +206,7 @@ export async function fetchOcsp(cert: pkijs.Certificate, issuer: pkijs.Certifica
 }
 
 export async function fetchCrl(cert: pkijs.Certificate, fetcher: Fetcher = fetch): Promise<Uint8Array | null> {
-  for (const url of certUrls(cert).crl) {
+  for (const url of certUrls(cert).crl.slice(0, MAX_REVOCATION_URLS)) {
     try {
       const res = await fetcher(url, { signal: AbortSignal.timeout(10_000) });
       if (!res.ok) continue;
@@ -297,7 +303,12 @@ export async function statusFromOcsp(
     const basic = parseOcspCached(ocspDer);
     if (!basic) return null;
     const serial = serialHex(cert);
-    const single = basic.tbsResponseData.responses.find((r) => Buffer.from(r.certID.serialNumber.valueBlock.valueHexView).toString("hex") === serial);
+    // La respuesta tiene que ser sobre ESTE certificado: mismo serial y CertID del emisor consultado (hash de su nombre y
+    // de su clave). Sólo con el serial, pkijs daba por buena una respuesta firmada por cualquier certificado de la misma
+    // CA cuyo CertID se nombrara a sí mismo como emisor: un OCSP "good" forjado tapaba la revocación.
+    const single = basic.tbsResponseData.responses.find(
+      (r) => Buffer.from(r.certID.serialNumber.valueBlock.valueHexView).toString("hex") === serial && certIdIsOf(r.certID, issuer),
+    );
     if (!single) return null;
     // Firma de la respuesta: por la CA emisora o por un respondedor delegado incluido en la respuesta. El resultado se
     // guarda por (respuesta, huella del emisor, serial): el validador público la consultaba para cada certificado de cada
@@ -360,22 +371,29 @@ function ocspRevocationReason(st: unknown): number | null {
 
 const EKU_OCSP_SIGNING = "1.3.6.1.5.5.7.3.9";
 
+/** ¿El CertID de una respuesta OCSP nombra a `issuer` como emisor? (hash de su nombre y de su clave, RFC 6960 §4.1.1) */
+function certIdIsOf(certID: pkijs.CertID, issuer: pkijs.Certificate): boolean {
+  try {
+    const alg = HASH_BY_OID[certID.hashAlgorithm.algorithmId];
+    if (!alg) return false;
+    const nameHash = hash(alg, new Uint8Array(issuer.subject.toSchema().toBER(false)));
+    const keyHash = hash(alg, new Uint8Array(issuer.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView));
+    return (
+      Buffer.from(certID.issuerNameHash.valueBlock.valueHexView).equals(Buffer.from(nameHash)) &&
+      Buffer.from(certID.issuerKeyHash.valueBlock.valueHexView).equals(Buffer.from(keyHash))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Respondedor delegado (RFC 6960 §4.2.2.2): un certificado incluido en la respuesta, emitido por `issuer`, con EKU
  * OCSPSigning, vigente cuando se produjo la respuesta, que firma la respuesta; y el CertID tiene que ser de `issuer`.
  */
 async function verifyDelegatedResponder(basic: pkijs.BasicOCSPResponse, certID: pkijs.CertID, issuer: pkijs.Certificate): Promise<boolean> {
   try {
-    const alg = HASH_BY_OID[certID.hashAlgorithm.algorithmId];
-    if (!alg) return false;
-    const nameHash = hash(alg, new Uint8Array(issuer.subject.toSchema().toBER(false)));
-    const keyHash = hash(alg, new Uint8Array(issuer.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView));
-    if (
-      !Buffer.from(certID.issuerNameHash.valueBlock.valueHexView).equals(Buffer.from(nameHash)) ||
-      !Buffer.from(certID.issuerKeyHash.valueBlock.valueHexView).equals(Buffer.from(keyHash))
-    ) {
-      return false;
-    }
+    if (!certIdIsOf(certID, issuer)) return false;
     const producedAt = basic.tbsResponseData.producedAt;
     const tbs: Uint8Array = (basic.tbsResponseData as any).tbsView ?? new Uint8Array(basic.tbsResponseData.toSchema(true).toBER(false));
     const engine = pkijs.getCrypto(true);

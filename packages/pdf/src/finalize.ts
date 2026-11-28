@@ -475,6 +475,15 @@ class LayerMerger {
 }
 
 /**
+ * Texto para un string literal de PDF: @signpdf escribe Reason, Name, Location y ContactInfo con PDFString.of, que no
+ * escapa los paréntesis ni la barra invertida, y el nombre del producto y la URL de soporte los define la organización
+ * (marca blanca). Sin esto, un paréntesis sin cerrar dejaba el sello ilegible y uno puesto a propósito le agregaba claves.
+ */
+function pdfLiteral(s: string): string {
+  return s.replace(/[\\()]/g, (c) => `\\${c}`);
+}
+
+/**
  * Agrega el diccionario de firma y sella. El PDF se guarda sin object streams para poder ubicar el ByteRange. El
  * placeholder del ByteRange lleva un nombre aleatorio: un `/ByteRange [0 /********** ...]` literal en el contenido de un
  * documento subido no se confunde con el nuestro (con el nombre por defecto, @signpdf encontraba dos y el sellado del
@@ -485,10 +494,10 @@ export async function sealPdfDocument(doc: PDFDocument, seal: SealOptions): Prom
   pdflibAddPlaceholder({
     byteRangePlaceholder,
     pdfDoc: doc,
-    reason: seal.reason ?? "Sello de integridad CalaSign",
-    contactInfo: seal.contactInfo ?? "https://calasign.com",
-    name: seal.signerName ?? "CalaSign",
-    location: seal.location ?? "Cloud",
+    reason: pdfLiteral(seal.reason ?? "Sello de integridad CalaSign"),
+    contactInfo: pdfLiteral(seal.contactInfo ?? "https://calasign.com"),
+    name: pdfLiteral(seal.signerName ?? "CalaSign"),
+    location: pdfLiteral(seal.location ?? "Cloud"),
     signatureLength: 24_000,
     subFilter: SUBFILTER_ETSI_CADES_DETACHED,
     widgetRect: [0, 0, 0, 0],

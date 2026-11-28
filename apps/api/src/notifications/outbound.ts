@@ -1,6 +1,7 @@
 // Envío registrado de un aviso: supresión de direcciones (rebotes/quejas), un solo envío por job y destino aunque el
 // job se reintente, y errores sin datos personales (terminan en logs y en jobs.last_error).
 import type { Db } from "../infra/db";
+import { replaceEmails } from "../lib/redact";
 import { maskDestination, uuidv7 } from "../lib/util";
 import { CHANNEL_DISABLED_NOTE, channelOff, tenantChannels } from "./channel-policy";
 import { deliver, type OutboundMessage, type SendResult } from "./channels";
@@ -71,12 +72,11 @@ export function isTransientSendError(err: unknown): boolean {
   return true;
 }
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const PHONE_RE = /\+?\d[\d\s().-]{6,}\d/g;
 
 /** Texto de un error sin direcciones de correo ni teléfonos (enmascarados). */
 export function scrubPii(s: string): string {
-  return s.replace(EMAIL_RE, (m) => maskDestination(m)).replace(PHONE_RE, (m) => maskDestination(m.replace(/[^\d+]/g, "")));
+  return replaceEmails(s, (m) => maskDestination(m)).replace(PHONE_RE, (m) => maskDestination(m.replace(/[^\d+]/g, "")));
 }
 
 export type TrackedResult =

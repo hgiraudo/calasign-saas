@@ -9,6 +9,7 @@ export default mergeConfig(
     test: {
       include: [
         "test/redact.test.ts",
+        "test/redact-lineal.test.ts",
         "test/totp.test.ts",
         "test/util.test.ts",
         "test/crypto-gcm-tag.test.ts",

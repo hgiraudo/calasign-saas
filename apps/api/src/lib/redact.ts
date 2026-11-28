@@ -23,6 +23,7 @@ const SECRET_AFTER: string[][] = [
   ["w"],
   ["reset"],
 ];
+const MAX_SECRET_PREFIX = Math.max(...SECRET_AFTER.map((p) => p.length));
 
 /** Parámetros de query que nunca se registran. */
 const SECRET_PARAMS = new Set([
@@ -71,11 +72,43 @@ const PII_PARAMS = new Set([
   "dni",
 ]);
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+/** Carácter de la parte local de un correo: [A-Za-z0-9._%+-]. */
+function isLocalChar(c: number): boolean {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 46 || c === 95 || c === 37 || c === 43 || c === 45;
+}
+/** Dominio de un correo, anclado (sticky) justo después de la "@". */
+const EMAIL_DOMAIN = /[A-Za-z0-9.-]+\.[A-Za-z]{2,}/y;
+
+/**
+ * Reemplaza cada correo de un texto por `fn(correo)`. Encuentra lo mismo que /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+ * pero en tiempo lineal: esa expresión, sobre una corrida larga de caracteres válidos sin "@" (o con "@" y sin
+ * dominio), reintentaba desde cada posición y el costo era cuadrático. Corre sobre cada línea de log (la URL de cada
+ * pedido, los errores de los jobs): una URL de 15 KB bloqueaba el proceso medio segundo, sin autenticación. Acá se
+ * parte de cada "@": la parte local se busca hacia atrás (sin pasar del correo anterior) y el dominio hacia adelante.
+ */
+export function replaceEmails(s: string, fn: (email: string) => string): string {
+  let at = s.indexOf("@");
+  if (at === -1) return s;
+  let out = "";
+  let done = 0;
+  while (at !== -1) {
+    let start = at;
+    while (start > done && isLocalChar(s.charCodeAt(start - 1))) start--;
+    EMAIL_DOMAIN.lastIndex = at + 1;
+    const domain = start < at ? EMAIL_DOMAIN.exec(s) : null;
+    if (domain) {
+      const end = at + 1 + domain[0].length;
+      out += s.slice(done, start) + fn(s.slice(start, end));
+      done = end;
+    }
+    at = s.indexOf("@", Math.max(at + 1, done));
+  }
+  return out + s.slice(done);
+}
 
 /** Enmascara los correos de un texto como maskDestination: las dos primeras letras y el dominio (`an***@example.com`). */
 export function maskEmails(s: string): string {
-  return s.replace(EMAIL, (m) => m.replace(/([^@]{0,2})[^@]*/, "$1***"));
+  return replaceEmails(s, (m) => m.replace(/([^@]{0,2})[^@]*/, "$1***"));
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -89,8 +122,9 @@ function redactSegments(path: string): string {
   for (let i = 1; i < segs.length; i++) {
     const s = segs[i];
     if (!s) continue;
-    const before = segs.slice(1, i);
-    const afterSecretPrefix = SECRET_AFTER.some((p) => p.length === before.length && p.every((x, j) => x === before[j]));
+    // Los prefijos tienen pocos segmentos: más allá no se compara (copiar todos los anteriores en cada vuelta era
+    // cuadrático en una ruta con miles de "/").
+    const afterSecretPrefix = i - 1 <= MAX_SECRET_PREFIX && SECRET_AFTER.some((p) => p.length === i - 1 && p.every((x, j) => x === segs[j + 1]));
     if (afterSecretPrefix || (TOKEN_LIKE.test(s) && !UUID.test(s))) segs[i] = REDACTED;
   }
   return segs.join("/");

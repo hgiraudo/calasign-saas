@@ -759,7 +759,8 @@ async function finalize(d: Deps, p: { envelopeId: string; tenantId: string }) {
  * POST /v1/envelopes/:id/retry-finalize.
  */
 export async function finalizeGaveUp(d: Deps, p: { envelopeId: string; tenantId: string }, err: unknown, opts: { unlessReportedSince?: Date } = {}) {
-  const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+  // Sin correos ni teléfonos: el texto queda en envelope_events, que no se puede editar, y la organización lo ve.
+  const message = scrubPii(err instanceof Error ? err.message : String(err)).slice(0, 500);
   // Documento que no se puede sellar (determinista: reintentar no lo arregla): el código va en el evento y en el aviso.
   const code = err instanceof InvalidPdfError ? err.code : null;
   await d.db.tx(async (t) => {

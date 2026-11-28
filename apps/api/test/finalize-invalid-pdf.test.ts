@@ -147,4 +147,17 @@ describe("finalización de originales viejos", () => {
     expect(sent[0].text).not.toMatch(/capas/);
     await db.close();
   }, 180_000);
+
+  it("último intento con un error cualquiera: el texto que queda en la evidencia (inmutable) va sin correos ni teléfonos", async () => {
+    const { db, envelope, handlers } = await setup();
+    const { tenant, env } = await envelope(hiddenLayerPdf());
+    failing.next = () => new Error("Key (email)=(ana.perez@example.com) already exists; contacto +54 9 11 5555-1234");
+    await expect(handlers.finalize({ envelopeId: env, tenantId: tenant }, { id: 1, attempts: 8, maxAttempts: 8 })).rejects.toThrow();
+    const failed = await db.query<any>(`SELECT data FROM envelope_events WHERE envelope_id = $1 AND type = 'envelope.finalize_failed'`, [env]);
+    expect(failed).toHaveLength(1);
+    expect(failed[0].data.error).toContain("an***@example.com");
+    expect(failed[0].data.error).not.toContain("ana.perez");
+    expect(failed[0].data.error).not.toContain("5555-1234");
+    await db.close();
+  }, 180_000);
 });

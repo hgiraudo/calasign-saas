@@ -22,12 +22,60 @@ export interface ParsedP12 {
   keyAlgorithm: string;
 }
 
+/**
+ * Tope de iteraciones de las derivaciones de clave de un .p12 (MAC, bolsa de la clave, bolsa de certificados). El
+ * contador viene en el archivo y node-forge lo ejecuta en JavaScript sin ceder el hilo (~2,3 µs por iteración): un
+ * archivo de 1,4 KB con el contador en 2.000 millones bloqueaba la API más de una hora. OpenSSL y Windows exportan con
+ * 2.000 a 10.000; keytool, hasta 100.000. Con 300.000, lo peor es ~0,7 s por derivación.
+ */
+const MAX_P12_ITERATIONS = 300_000;
+
+class P12TooManyIterations extends Error {}
+
+/**
+ * Corre `fn` con las derivaciones de clave de forge acotadas a MAX_P12_ITERATIONS. forge no ofrece un tope: se
+ * envuelven, sólo durante la llamada (es sincrónica), las tres funciones por las que pasa pkcs12FromAsn1
+ * (la del MAC, la del PBE propio de PKCS#12 y PBKDF2 para PBES2: son las tres asignaciones de abajo).
+ */
+function withP12IterationCap<T>(fn: () => T): T {
+  const f = forge as unknown as {
+    pkcs12: { generateKey: (...a: unknown[]) => unknown };
+    pbe: { generatePkcs12Key: (...a: unknown[]) => unknown };
+    pkcs5: { pbkdf2: (...a: unknown[]) => unknown };
+  };
+  const orig = { mac: f.pkcs12.generateKey, pbe: f.pbe.generatePkcs12Key, pbkdf2: f.pkcs5.pbkdf2 };
+  const capped =
+    (g: (...a: unknown[]) => unknown, iterArg: number) =>
+    (...a: unknown[]) => {
+      const iter = Number(a[iterArg]);
+      if (!(iter <= MAX_P12_ITERATIONS)) throw new P12TooManyIterations();
+      return g(...a);
+    };
+  // generatePkcs12Key(password, salt, id, iter, n, md) · pbkdf2(password, salt, iter, dkLen, md)
+  f.pkcs12.generateKey = capped(orig.mac, 3);
+  f.pbe.generatePkcs12Key = capped(orig.pbe, 3);
+  f.pkcs5.pbkdf2 = capped(orig.pbkdf2, 2);
+  try {
+    return fn();
+  } finally {
+    f.pkcs12.generateKey = orig.mac;
+    f.pbe.generatePkcs12Key = orig.pbe;
+    f.pkcs5.pbkdf2 = orig.pbkdf2;
+  }
+}
+
 /** Abre un .p12/.pfx, encuentra la clave y su certificado, y ordena la cadena (hoja → raíz). */
 export function parseP12(p12: Buffer, password: string): ParsedP12 {
   let p: forge.pkcs12.Pkcs12Pfx;
   try {
-    p = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(forge.util.createBuffer(p12.toString("binary"))), false, password);
+    p = withP12IterationCap(() => forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(forge.util.createBuffer(p12.toString("binary"))), false, password));
   } catch (e) {
+    if (e instanceof P12TooManyIterations) {
+      throw badRequest(
+        "invalid_p12",
+        `El archivo pide más de ${MAX_P12_ITERATIONS} iteraciones para derivar sus claves: exportalo de nuevo con las opciones por defecto`,
+      );
+    }
     const msg = String((e as Error).message ?? e);
     if (/mac|password|invalid/i.test(msg))
       throw badRequest("invalid_p12_password", "No se pudo abrir el archivo: la contraseña es incorrecta o el archivo está dañado");

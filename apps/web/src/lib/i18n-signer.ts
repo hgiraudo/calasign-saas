@@ -336,8 +336,6 @@ const en: Dict = {
 
 const DICTS: Record<string, Dict> = { es, "pt-BR": ptBR, en };
 
-export type SignerTextKey = Key;
-
 /** t() del bloque firmante: `sx("otp.text", { dest })`. */
 export function useSignerText() {
   const { locale } = useI18n();

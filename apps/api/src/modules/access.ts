@@ -365,7 +365,3 @@ export async function enforceRoutePolicy(db: Db, req: FastifyRequest, a: AuthCon
     throw new AppError(403, "forbidden", "Ruta sin política de acceso", { route: `${method} ${url}` });
   }
 }
-
-export function assertNotForbiddenRole(a: AuthContext, target: { role: string }) {
-  if (target.role === "owner" && a.access?.role !== "owner") throw forbidden("Solo un propietario puede asignar o quitar el rol de propietario");
-}

@@ -5,7 +5,6 @@ import { assertPngSize } from "@calasign/pdf";
 import { LOGO_CONTENT_TYPES, LOGO_MAX_BYTES, UpdateBrandingInput, type Branding } from "@calasign/shared";
 import { config } from "../config";
 import type { Db } from "../infra/db";
-import type { BlobStore } from "../infra/storage";
 import { AppError, badRequest, notFound } from "../lib/errors";
 import { sha256Hex, uuidv7 } from "../lib/util";
 import { authenticate, type Services } from "./context";
@@ -41,14 +40,6 @@ export async function getTenantBranding(db: Db, tenantId: string): Promise<Tenan
     logoContentType: b.logoContentType ?? null,
     logoUrl: logoFileId && t ? `${config.appUrl}/v1/branding/logo/${t.slug}?v=${logoFileId.slice(-8)}` : null,
   };
-}
-
-/** Bytes del logo para el certificado (solo PNG/JPG: pdf-lib no dibuja SVG). */
-export async function getLogoForPdf(db: Db, blobs: BlobStore, b: TenantBranding): Promise<{ bytes: Uint8Array; type: "png" | "jpg" } | null> {
-  if (!b.logoFileId || !b.logoContentType || b.logoContentType === "image/svg+xml") return null;
-  const f = await db.one<any>(`SELECT storage_key FROM files WHERE id = $1`, [b.logoFileId]);
-  if (!f) return null;
-  return { bytes: await blobs.get(f.storage_key), type: b.logoContentType === "image/png" ? "png" : "jpg" };
 }
 
 const toApi = (b: TenantBranding): Branding => ({

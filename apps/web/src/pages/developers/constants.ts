@@ -5,9 +5,6 @@ import { MCP_CONFIRM_TOOLS, MCP_TOOLS } from "@calasign/shared";
 /** Origen de la API: el mismo de la web (dev.calasign.com, un dominio propio o localhost en desarrollo). */
 export const BASE = typeof window !== "undefined" ? window.location.origin : "https://dev.calasign.com";
 
-/** Entorno público de pruebas. */
-export const DEV_BASE = "https://dev.calasign.com";
-
 export const MCP_URL = `${BASE}/mcp`;
 
 /** Artefactos descargables que sirve la web (los generan las integraciones de IA). */

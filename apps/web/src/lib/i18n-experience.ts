@@ -265,8 +265,6 @@ const en: Dict = {
 
 const DICTS: Record<string, Dict> = { es, "pt-BR": pt, en };
 
-export type ExperienceKey = Key;
-
 export function useExpText() {
   const { locale } = useI18n();
   return useCallback(

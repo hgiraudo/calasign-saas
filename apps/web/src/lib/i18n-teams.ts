@@ -494,8 +494,6 @@ const en: Record<Key, string> = {
 
 const DICTS = { es, "pt-BR": pt, en } as const;
 
-export type TeamsKey = Key;
-
 /** Nombre visible de un rol: los integrados se traducen; los personalizados usan su nombre. */
 export function useRoleLabel() {
   const tt = useTeamsText();

@@ -230,8 +230,3 @@ export async function rateLimitIdentity(req: RateLimitReq, verify: CredentialVer
   if (!tenantId) return { key: ipKey, tenantId: null };
   return { key: ownLimit ? `tenant:${tenantId}` : `cred:${credentialHash(token)}`, tenantId };
 }
-
-/** Clave del límite de pedidos (ver rateLimitIdentity). */
-export async function rateLimitKey(req: RateLimitReq, verify: CredentialVerifier): Promise<string> {
-  return (await rateLimitIdentity(req, verify)).key;
-}

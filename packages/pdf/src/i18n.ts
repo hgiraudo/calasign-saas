@@ -1,5 +1,3 @@
-export type CertLocale = "es" | "pt-BR" | "en";
-
 const L = {
   es: {
     title: "Certificado de finalización",

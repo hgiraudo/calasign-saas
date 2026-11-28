@@ -67,8 +67,3 @@ export async function withIngestSlot<T>(fn: () => Promise<T>): Promise<T> {
     release();
   }
 }
-
-/** Para pruebas: lugares ocupados y en espera. */
-export function ingestLoad() {
-  return { active, waiting: waiting.length };
-}

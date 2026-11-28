@@ -45,14 +45,6 @@ export function useFieldLogic(session: SigningSession, values: Record<string, st
   }, [session.fields, session.logicFields, session.recipient, session.envelope.timeZone, values, hasSignature, hasInitials]);
 }
 
-/** Muestra un número calculado con el formato local. */
-export function formatComputedLocal(v: string | null | undefined, locale: string): string {
-  if (v == null || v === "") return "";
-  const n = Number(v);
-  if (!Number.isFinite(n)) return v;
-  return new Intl.NumberFormat(locale === "pt-BR" ? "pt-BR" : locale === "en" ? "en-US" : "es-AR", { maximumFractionDigits: 2 }).format(n);
-}
-
 /**
  * Monto escrito por el usuario, con el mismo criterio que la API (toNumberOrNull) y el motor de plantillas: 1.234,56 ·
  * 1,234.56 · 1.500.000 · 1,500,000. null si no es un número. Única copia en la web (antes había una por pantalla y

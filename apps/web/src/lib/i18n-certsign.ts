@@ -182,7 +182,6 @@ const en: Record<Key, string> = {
 };
 
 const DICTS = { es, "pt-BR": pt, en } as const;
-export type CertsignKey = Key;
 
 export function useCertsignText() {
   const { locale } = useI18n();

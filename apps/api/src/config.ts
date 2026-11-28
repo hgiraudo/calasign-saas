@@ -398,5 +398,3 @@ export const config = {
     downloadLinkTtlSec: Number(env.MCP_DOWNLOAD_TTL_SEC ?? 900),
   },
 };
-
-export type Config = typeof config;

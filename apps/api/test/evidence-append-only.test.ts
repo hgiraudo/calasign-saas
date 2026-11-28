@@ -375,6 +375,27 @@ describe("verificación pública atada al certificado del PDF", () => {
     ]);
     expect(audit).toEqual([{ target_id: env }]);
   }, 60_000);
+
+  it("descargas: en un sobre rechazado, anulado o vencido no se agrega nada a la evidencia (aunque quien llama lo haya leído en curso)", async () => {
+    const { recordSignerDownload } = await import("../src/modules/download-evidence");
+    const { uuidv7 } = await import("../src/lib/util");
+    const log = { warn() {} } as unknown as Parameters<typeof recordSignerDownload>[1];
+    const actor = { type: "recipient" as const, id: uuidv7(), label: "Ana" };
+    const count = async (env: string) => (await db.query(`SELECT 1 FROM envelope_events WHERE envelope_id = $1`, [env])).length;
+    for (const status of ["declined", "voided", "expired"]) {
+      const env = await envelopeWithEvents(status);
+      // Con el estado ya cerrado, y con el estado que leyó el pedido antes de que otro firmante rechazara.
+      await recordSignerDownload(db, log, { id: env, tenant_id: tenant, status }, actor, "document", uuidv7());
+      await recordSignerDownload(db, log, { id: env, tenant_id: tenant, status: "sent" }, actor, "copy");
+      expect(await count(env), status).toBe(2);
+    }
+    // Control: en curso y completado sí se registra.
+    for (const status of ["sent", "completed"]) {
+      const env = await envelopeWithEvents(status);
+      await recordSignerDownload(db, log, { id: env, tenant_id: tenant, status }, actor, "copy");
+      expect(await count(env), status).toBe(3);
+    }
+  }, 60_000);
 });
 
 describe("fecha de firma", () => {

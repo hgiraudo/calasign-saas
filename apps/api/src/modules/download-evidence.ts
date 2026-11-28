@@ -19,6 +19,9 @@ const recentlyRecorded = (db: Db, envelopeId: string, recipientId: string, kind:
     [envelopeId, recipientId, kind, documentId ?? "", DOWNLOAD_DEDUPE_MINUTES],
   );
 
+/** Estados finales en los que la cadena del sobre ya no recibe eventos (un sobre rechazado todavía deja ver sus documentos). */
+const CLOSED_WITHOUT_EVENTS = new Set(["declined", "voided", "expired"]);
+
 /** Espera máxima por el lock del sobre: con el sobre ocupado (p. ej. una firma en curso) no se demora la descarga. */
 const LOCK_TIMEOUT = "1s";
 
@@ -35,14 +38,17 @@ export async function recordSignerDownload(
   kind: DownloadKind,
   documentId: string | null = null,
 ): Promise<void> {
-  if (e.status === "draft" || !actor.id) return;
+  if (e.status === "draft" || CLOSED_WITHOUT_EVENTS.has(e.status) || !actor.id) return;
   const recipientId = actor.id;
   try {
     // Lectura previa sin lock: las descargas repetidas no hacen cola sobre el sobre.
     if (await recentlyRecorded(db, e.id, recipientId, kind, documentId)) return;
     await db.tx(async (t) => {
       await t.query(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
-      await t.one(`SELECT id FROM envelopes WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, [e.id, e.tenant_id]);
+      const cur = await t.one<{ status: string }>(`SELECT status FROM envelopes WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, [e.id, e.tenant_id]);
+      // El estado se lee de nuevo con el sobre bloqueado: la evidencia de un sobre rechazado, anulado o vencido no suma
+      // eventos (docs/ARQUITECTURA.md, «Links de firma»), aunque el pedido lo haya leído en curso un instante antes.
+      if (!cur || CLOSED_WITHOUT_EVENTS.has(cur.status)) return;
       if (await recentlyRecorded(t, e.id, recipientId, kind, documentId)) return;
       await appendEvent(t, { tenantId: e.tenant_id, envelopeId: e.id, type: "document.downloaded", actor, data: { kind, documentId } });
     });

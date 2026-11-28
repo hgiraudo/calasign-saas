@@ -3,7 +3,7 @@
 > Rama `refactor/auditoria-20261128`, creada desde `main` en `70187ce` el 28-Nov-2026, en un worktree propio
 > (`~/cala/calasign-auditoria`: el checkout principal lo usan otras sesiones y los timers de QA y mantenimiento).
 > Este documento acumula todo lo que encuentre la auditoría. Estado: **Fases 0 (inventario) y 1 (código muerto)
-> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; 3, firma y evidencia; y 4, `packages/pdf`); las fases 3 a 7 todavía no empezaron.
+> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; 3, firma y evidencia; 4, `packages/pdf`; y 5, cobro y webhooks); las fases 3 a 7 todavía no empezaron.
 >
 > No reemplaza a los documentos que ya existen: la arquitectura está en [`ARQUITECTURA.md`](ARQUITECTURA.md), las
 > reglas en [`estandares/`](estandares/README.md) y el pentest interno anterior en
@@ -20,6 +20,7 @@
   - [2.3 Fase 2, bloque 2: acceso, sesiones e identidad](#23-fase-2-bloque-2-acceso-sesiones-e-identidad)
   - [2.4 Fase 2, bloque 3: firma y evidencia](#24-fase-2-bloque-3-firma-y-evidencia)
   - [2.5 Fase 2, bloque 4: packages/pdf](#25-fase-2-bloque-4-packagespdf)
+  - [2.6 Fase 2, bloque 5: cobro y webhooks](#26-fase-2-bloque-5-cobro-y-webhooks)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -532,6 +533,83 @@ comunes y en las indirectas o con escapes.
 
 QA de este bloque (28-Nov-2026): `qa.sh --e2e` verde en 1.113 s; la suite de `packages/pdf` pasa de 202 a 218 tests. Mutation testing de pdf: 38,93 (piso 38; sólo muta `signatures.ts`, que no cambió).
 
+### 2.6 Fase 2, bloque 5: cobro y webhooks
+
+14 archivos, 5.208 líneas. Leí entero `billing/webhooks.ts` (firma de los avisos de Stripe y Mercado Pago, toma de
+eventos, altas y bajas de suscripción): sin hallazgos. Dos revisores de sólo lectura leyeron enteros, uno el resto de
+`billing/` (`payments`, `providers`, `plans`, `subscriptions`, `payment-close`, `mock-page`, `index`) y el otro los
+webhooks salientes (`modules/webhooks.ts`, `platform-fanout.ts`, `devapi/events.ts`, `notify-integrations.ts`,
+`infra/queue.ts`, `infra/webhook-outbox.ts`).
+
+Es el bloque con menos hallazgos: ninguno crítico ni alto. El guard anti-SSRF resistió las 27 entradas hostiles que
+probó el revisor (decimal, octal, hexadecimal, `::ffff:`, NAT64, 6to4, Teredo, link-local, metadata de nube) y valida
+la dirección en la misma resolución con la que conecta.
+
+#### Corregido
+
+| # | Dónde | Severidad | Qué pasaba | Fix | Test |
+|---|---|---|---|---|---|
+| F2-55 | `experience.ts:213-215`, migración `0013` (`ON DELETE CASCADE`) | medio | **Una corrección que quitaba al pagador borraba el cobro ya pagado.** La guarda sólo frenaba los cobros pendientes; con el cobro pagado, el borrado del destinatario se llevaba la fila en cascada. Se llega porque se puede pagar sin abrir el sobre. Quedaba dinero cobrado sin constancia, y un reembolso o una disputa posteriores no encontraban el pago | La guarda rechaza con cualquier cobro del destinatario (`recipient_is_payer`, con el mensaje que corresponde) | `test/payments-envelope-hardening.test.ts`, visto fallar: la corrección daba 200 y el cobro desaparecía |
+| F2-56 | `billing/providers.ts:104,158,249,324` | bajo | Un 200 del proveedor que no es JSON (un proxy, una página de mantenimiento) se tomaba como un checkout creado sin id ni URL: el cobro quedaba «con checkout creado» y el firmante recibía una respuesta sin a dónde ir a pagar | Las cuatro altas exigen id y URL; si faltan, error del proveedor (502) | Mismo archivo. Lo reprodujo el revisor con su script antes del fix; el test lo escribí junto con el fix |
+| F2-52 | `webhooks.ts:211` (`postToCustomerUrl`) | bajo | Un byte NUL en la respuesta del receptor hacía fallar el guardado de la respuesta (Postgres no lo acepta) después de que el webhook había salido bien: la entrega se repetía hasta 8 veces y quedaba como fallida. Lo mismo en los avisos a canales. Sólo daña a la propia organización | Se quitan los NUL de la respuesta antes de devolverla | `test/webhooks-health.test.ts`, visto fallar |
+| F2-54 | `webhooks.ts:518-520` | bajo | El chequeo de permisos de las integraciones se marcaba hecho antes de hacerlo: si la consulta fallaba, durante 60 s ese proceso seguía entregando a una integración que había perdido permisos | Si el chequeo no termina, no cuenta como hecho | Mismo archivo, visto fallar |
+| F2-53 | `notify-integrations.ts:209-213,225`, `webhooks.ts:989` | bajo | Tres consultas con `WHERE id = $1` sin `tenant_id`. No era explotable (el id sale de una fila ya filtrada por organización), pero rompe la regla del repo | Se agrega el filtro | Sin test propio: no hay comportamiento que cambie |
+
+Cambios de comportamiento observable: no se puede quitar en una corrección al destinatario que ya pagó el cobro del
+sobre (409); un 200 sin id ni URL del proveedor de pagos da 502 en vez de una respuesta vacía.
+
+#### Encontrado y no corregido
+
+| # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
+|---|---|---|---|---|
+| F2-57 | `infra/queue.ts:225-238`, `worker.ts:30`, `webhooks.ts:38-41` | medio | **Una organización con webhooks lentos ocupa todos los workers.** La cola no tiene cupo por organización ni por endpoint: 20 endpoints que aceptan la conexión y no responden son 20 entregas de 10 s por evento, con 8 intentos. Un envío masivo de 500 sobres encola 10.000 entregas, unas 7 horas de los 4 workers por delante de los trabajos de igual prioridad de las demás organizaciones (webhooks, exportaciones, CRM, acuerdos). Correos y finalización tienen más prioridad y sólo esperan a que se libere un worker (hasta ~10 s). La desactivación automática pide 50 fallas y 72 h. Demostrado leyendo el camino; no se midió con un receptor | El fix es un cupo por organización en la toma de trabajos (columna nueva en `jobs`) o un pool aparte para webhooks: esquema y operación. Decisión D-15 |
+| F2-58 | `webhooks.ts:160,177,779`, `notify-integrations.ts:248-250` | bajo | El mensaje «resuelve a una dirección interna» se distingue del de un nombre inexistente: quien administra webhooks puede enumerar nombres del DNS interno. Y no hay restricción de puertos: los errores de conexión delatan qué puertos tiene abiertos un host público de terceros | Recomendado: mensaje genérico al cliente y el detalle al log. Limitar puertos (443, quizá 8443) es decisión de producto: va con D-15 |
+| F2-59 | `payments.ts:707,763`, `subscriptions.ts:255,283,298,349` | bajo | El mensaje crudo del proveedor de pagos llega al cliente, también al firmante sin sesión: puede traer detalle de la cuenta de la plataforma o el nombre de una variable de entorno («Stripe no está configurado (STRIPE_SECRET_KEY)») | Recomendado: mensaje fijo con código estable y el detalle al log. Cambia textos que ve el cliente (y que la regla del repo pide en PT-BR y EN): conviene hacerlo con los textos revisados |
+| F2-60 | `providers.ts:114-124`, `payments.ts:299-332,691-698` | bajo | Una sesión de Stripe que la cuenta ya no conoce (404, p. ej. después de cambiar las claves) no se suelta nunca: el barrido la reintenta en cada pasada y el firmante recibe 502 al querer pagar, con el sobre trabado. El 404 sólo está tratado para Mercado Pago | Recomendado: tratar el 404 como sesión cerrada y crear una nueva. No lo reproduje |
+
+#### Sospechas sin confirmar (de los revisores; no las verifiqué)
+
+- `plans.ts:65-68`: el plan vigente es sólo `tenants.billing_plan`; nada concilia contra el proveedor. Si se pierde el
+  aviso de baja o de impago, el plan pago queda indefinidamente.
+- `providers.ts:308-325`, `billing/webhooks.ts:459`: el plan de Mercado Pago se otorga con la suscripción autorizada,
+  no con el primer cobro acreditado. Si ese cobro se rechaza, habría plan pago hasta que Mercado Pago la pause. Hay que
+  confirmarlo contra el comportamiento real de Mercado Pago.
+- `shared/billing.ts:143`: el tope del monto de un cobro supera el de Stripe en varias monedas; el error aparecería
+  recién cuando el firmante intenta pagar.
+- `devapi/events.ts:236`: `/v1/events` con `scope=all` devuelve el `data` completo de la evidencia a cualquier miembro
+  que vea el sobre. Si trae IP o teléfono del firmante, convendría pedir `audit:view`.
+- `devapi/events.ts:312`: el stream mira la revocación de la API key, no un vencimiento (si existe esa columna).
+- `devapi/events.ts:97-106,345`: cada stream abierto hace una consulta por segundo durante hasta una hora; el tope de
+  5 streams es por proceso. Costo sin medir.
+- `billing/webhooks.ts:385-389` (mía): una suscripción de Stripe en estado `paused` conserva el plan pago. Sólo
+  importa si se usan períodos de prueba.
+
+#### Observaciones de producto (no son bugs)
+
+Los revisores las anotaron como decisiones ya tomadas o pendientes del producto; van acá para que no se pierdan:
+
+- Un cobro pagado en un sobre que después se anula, se rechaza o vence no se reembolsa solo (queda constancia).
+- Un reembolso total o un contracargo posterior no reabre ni bloquea el sobre.
+- Un cambio de plan es un checkout nuevo a precio completo, sin prorrateo; la baja de Mercado Pago pasa a Free de
+  inmediato, sin conservar el período pago.
+- Bajar a Free no exige reducir usuarios ni apagar SSO o SCIM.
+- Un cobro «después de firmar» no vence: si el pagador no paga, el sobre queda enviado indefinidamente.
+- El payload de los webhooks lleva nombre y correo de todos los destinatarios y se guarda 90 días.
+- Los avisos a canales (Slack, Teams) no se desactivan solos: un destino que da 404 sigue recibiendo un pedido por
+  evento.
+
+#### Sin hallazgos
+
+- `billing/webhooks.ts`: firma verificada antes de tocar nada, cuerpo de Stripe sin reparsear, el id de Mercado Pago
+  que se procesa es el firmado, cada evento se procesa una vez, ids hacia el proveedor con `encodeURIComponent`.
+- Cobro: toda ruta filtra por organización y pide `billing:manage`; los importes salen del servidor; los pagos se
+  marcan con el sobre bloqueado; el proveedor simulado no se alcanza en producción sin `PAYMENTS_MOCK_ENABLED`; las
+  URLs de retorno se arman en el servidor.
+- Webhooks salientes: HMAC con timestamp por intento, secreto cifrado y mostrado una sola vez, cabeceras fijas (sin
+  CRLF), respuesta acotada a 2.000 caracteres y 10 s, duplicados cubiertos por `UNIQUE (endpoint_id, event_id)`.
+- De paso: las exportaciones CSV (`audit.ts`, `agreements/common.ts`) ya neutralizan la inyección de fórmulas, que
+  había quedado anotada para revisar. Hay dos `csvCell` casi iguales: va a la Fase 3.
+
 ---
 
 ## 3. Requiere decisión
@@ -554,3 +632,4 @@ Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
 | D-12 | **Sobres trabados en `finalizing` y eventos que faltan (F2-26, F2-27, F2-28).** Permitir anular un sobre cuya finalización falló sin arreglo posible (y mostrarlo en la web), y registrar en la evidencia que se quitó el sello de empresa o un adjunto | Cambia la máquina de estados del sobre, la API pública y qué eventos tiene la evidencia; anular un sobre que todos firmaron avisa a los firmantes |
 | D-13 | **Índices para la pasada de archivos huérfanos (F2-33).** Una migración con índices en `documents(file_id)` y las otras tres columnas, o correr la pasada una vez por hora | Es un cambio de esquema |
 | D-14 | **Detector de cambios después de una firma y lectura de CRL grandes (F2-44, F2-45, F2-47).** Rehacer el recorrido del xref de `revisions.ts` con las reglas de pdf.js y que falle cerrado; un lector de CRL acotado; quitar las anotaciones que sólo se ven al imprimir | Son los tres cambios de más riesgo de falsos positivos sobre PDFs legítimos: conviene hacerlos como un trabajo aparte, con su batería de PDFs reales, y no dentro de una pasada de auditoría |
+| D-15 | **Cupo de la cola por organización y puertos de los webhooks (F2-57, F2-58).** Que una organización no pueda ocupar todos los workers con webhooks lentos: cupo por organización o endpoint al tomar trabajos, o un pool aparte; y si los webhooks salen sólo a 443 | El cupo necesita una columna nueva en `jobs` (esquema) o cambiar cómo se despliegan los workers; limitar puertos puede romper integraciones de clientes |

@@ -92,6 +92,12 @@ destinatario (`unavailableReason`) y lo resuelve reiniciando con otro nivel o pr
 - **Sobre cerrado**: al completarse, rechazarse, anularse o vencer el sobre (cualquier transición; disparador de la
   migración `0109`) se cancelan las verificaciones en curso. Las fotos y el envío exigen el sobre en curso y no vencido
   y el destinatario de turno, con el sobre bloqueado. Las fotos guardadas se borran con la retención del sobre.
+- **Las fotos guardadas no se leen desde la aplicación**: se guardan sin metadatos y cifradas con la clave de la
+  aplicación (`encryptBytes`, `kyc.ts`), queda su SHA-256 en `identity_captures` como evidencia y ninguna ruta de la
+  API ni job las descifra o las devuelve. Es a propósito según el dueño del producto (auditoría del 28-Nov-2026,
+  `docs/AUDIT.md` §2.1; no hay un requisito escrito). `decryptBytes` (`lib/util.ts`) no tiene llamadas fuera de los
+  tests: queda para recuperar una imagen a mano ante un pedido formal. Una ruta que las muestre tendría que ir con
+  permiso propio y registro en la auditoría.
 - **Reinicio por el remitente**: `POST /v1/envelopes/{id}/recipients/{recipientId}/identity/reset` (botón en el
   detalle del sobre) anula las verificaciones anteriores y devuelve todos los intentos (`recipient.identity_reset`).
   Con `{provider, level}` (opcionales) cambia además el proveedor o el nivel, con las mismas reglas que al armar el

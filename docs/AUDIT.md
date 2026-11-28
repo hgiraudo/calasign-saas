@@ -3,7 +3,7 @@
 > Rama `refactor/auditoria-20261128`, creada desde `main` en `70187ce` el 28-Nov-2026, en un worktree propio
 > (`~/cala/calasign-auditoria`: el checkout principal lo usan otras sesiones y los timers de QA y mantenimiento).
 > Este documento acumula todo lo que encuentre la auditoría. Estado: **Fases 0 (inventario) y 1 (código muerto)
-> terminadas**; las fases 2 a 7 todavía no empezaron.
+> terminadas; Fase 2 en curso** (bloque 1 de `infra/` y `lib/` hecho); las fases 3 a 7 todavía no empezaron.
 >
 > No reemplaza a los documentos que ya existen: la arquitectura está en [`ARQUITECTURA.md`](ARQUITECTURA.md), las
 > reglas en [`estandares/`](estandares/README.md) y el pentest interno anterior en
@@ -16,6 +16,7 @@
 - [1. Línea base](#1-línea-base)
 - [2. Hallazgos](#2-hallazgos)
   - [2.1 Fase 1: código muerto](#21-fase-1-código-muerto)
+  - [2.2 Fase 2, bloque 1: infra y lib](#22-fase-2-bloque-1-appsapisrcinfra-y-appsapisrclib)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -267,8 +268,9 @@ Efecto en el trinquete: `any` baja de 1.163 a 1.162 (`branding.ts`), baseline re
 
 - **`decryptBytes` no tiene llamadas en el código de producto** (`apps/api/src/lib/util.ts:118`; sólo tests). Las
   imágenes de documentos de identidad se guardan cifradas con `encryptBytes` (`identity/kyc.ts:800`) y nada las
-  descifra. Hay que confirmar en la Fase 2 si es a propósito (se conserva el hash como evidencia y la imagen sólo
-  para un pedido formal) o si falta el camino de lectura.
+  descifra. **Resuelto el 28-Nov-2026: es a propósito** (respuesta del usuario: «es a propósito, creo»; no hay un
+  requisito escrito que lo confirme). Queda documentado en `VERIFICACION-IDENTIDAD.md` («Ciclo de vida») y en el
+  comentario de `decryptBytes`: se conserva el hash como evidencia y la imagen sólo para un pedido formal.
 - **Variables de entorno sin documentar**: unas 45 que el código lee no aparecen en README, `docs/` ni en el deploy
   (entre ellas `CELLS`, `HOST`, `PORT`, `REMINDERS_*`, `TELEGRAM_LINK_TTL_MINUTES`, `TRUORA_*_URL`,
   `TURNSTILE_VERIFY_URL`, `WORKFLOW_PUBLIC_STARTS_PER_TENANT_HOUR`; el resto son de los e2e). No hay ninguna
@@ -279,6 +281,55 @@ Efecto en el trinquete: `any` baja de 1.163 a 1.162 (`branding.ts`), baseline re
 Claves de i18n y clases CSS sin uso en la web (las claves se arman dinámicamente y una búsqueda de texto no las
 distingue), rutas de la API que la web no llama (son API pública) y el contenido de `integrations/connectors`,
 `integrations/office` e `integrations/site`, que se empaqueta para plataformas externas.
+
+### 2.2 Fase 2, bloque 1: `apps/api/src/infra/` y `apps/api/src/lib/`
+
+Leídos enteros los 18 archivos (2.922 líneas): `infra/` (`db`, `queue`, `evidence`, `kms`, `seal`, `storage`,
+`cells`, `webhook-outbox`) y `lib/` (`util`, `redact`, `ip`, `totp`, `password-policy`, `errors`, `csv`, `csp`,
+`http-body`, `expected-tenant`). Cada bug corregido tiene su test, visto fallar antes del fix.
+
+#### Corregido
+
+| # | Dónde | Severidad | Qué pasaba | Fix | Test |
+|---|---|---|---|---|---|
+| F2-1 | `lib/redact.ts:74-79` (`maskEmails`) y `notifications/outbound.ts:74-80` (`scrubPii`) | **alto** | **Bloqueo del proceso sin autenticación.** La expresión de correos `/[A-Za-z0-9._%+-]+@…/g` es cuadrática sobre una corrida larga sin `@`. Corre sobre cada línea de log: la URL de cada pedido (serializador de Fastify) y los errores de los jobs. Medido: una URL de 15 KB (lo que acepta Node) bloquea el proceso 0,4 a 0,6 s por pedido, antes del límite de pedidos; un texto de 64.000 caracteres en un log, 11 s; uno de 1 MB (el error de un proveedor externo), horas. Con un solo hilo, pocos pedidos por segundo dejan la API sin responder | `replaceEmails` en `lib/redact.ts`: parte de cada `@`, busca la parte local hacia atrás y el dominio hacia adelante, en tiempo lineal y con el mismo resultado. `maskEmails` y `scrubPii` la usan (de paso deja de haber dos copias de la expresión) | `test/redact-lineal.test.ts`: techo de tiempo para cinco formas del ataque y resultado idéntico al de la expresión anterior en 23 casos de borde y 5.000 textos al azar |
+| F2-2 | `lib/redact.ts:92-93` (`redactSegments`) | bajo | Copiaba todos los segmentos anteriores en cada vuelta: cuadrático en una ruta con miles de `/` (34 ms con 15 KB) | Sólo compara los primeros segmentos (los prefijos de secreto tienen 3 como mucho) | Mismo archivo, caso `/a` repetido |
+| F2-3 | `lib/util.ts:49-55` (`verifyPassword`) | bajo | Con un hash guardado con la clave vacía (`scrypt$N$r$p$sal$`), scrypt devolvía 0 bytes y comparar dos vacíos daba `true`: **cualquier contraseña verificaba**. Con partes faltantes o parámetros inválidos, un 500. Sólo alcanzable con una fila de `users` truncada o corrupta: `hashPassword` nunca escribe eso, y `sso-only` / `scim-provisioned` ya daban `false` | Devuelve `false` si falta la sal o la clave, si la clave guardada tiene menos de 16 bytes o si scrypt rechaza los parámetros | `test/util.test.ts`, «un hash guardado truncado o mal formado nunca verifica» |
+| F2-4 | `infra/cells.ts:99-110` (`parseCells`) | bajo | `DEFAULT_CELL` no se validaba y va literal al SQL de los barridos (`servedCellsSql`, línea 223). Los ids de `CELLS` sí se validan. Sólo lo controla quien configura el entorno | Misma validación que los ids de `CELLS`; vacío equivale a `us` | `test/data.test.ts`, «DEFAULT_CELL se valida…» |
+
+Cambio de comportamiento observable: ninguno en F2-1 y F2-2 (mismo texto enmascarado). F2-3: un hash corrupto pasa
+de «entra con cualquier contraseña» o 500 a credenciales inválidas. F2-4: un `DEFAULT_CELL` con caracteres fuera de
+`[a-z0-9-]` ahora aborta el arranque; `DEFAULT_CELL=` vacío pasa de una celda con id vacío a `us`.
+
+#### Encontrado y no corregido
+
+| # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
+|---|---|---|---|---|
+| F2-5 | `infra/evidence.ts:30-40` | medio | **El hash de la cadena no cubre `actor_label`**, ni `envelope_id` ni `tenant_id`. La línea de tiempo del certificado imprime `actor_label` (`modules/jobs.ts:632`): quien pueda escribir en la base puede cambiar ese texto sin romper la cadena. Lo atenúan los triggers de sólo agregar y que el PDF final va sellado con la línea de tiempo adentro. Está documentado como diseño (`MODELO-DE-DATOS.md`, `connectors/evidence-file.ts:110`) | Requiere decisión (D-9): cambiar la fórmula exige versionar el hash, porque los eventos ya escritos no se pueden recalcular |
+| F2-6 | `infra/db.ts:74-79` | bajo | Si el `ROLLBACK` falla, la conexión vuelve al pool sin descartarse y puede quedar con una transacción abortada | Sólo ocurre con node-postgres; los tests corren sobre PGlite y no hay cómo reproducirlo. Recomendado: `client.release(true)` cuando el rollback falla |
+| F2-7 | `infra/db.ts:83-96` | bajo | Dentro de `session()`, `tx()` abre la transacción en otra conexión del pool, no en la de la sesión. Hoy sólo lo usan las migraciones sin transacción, que no llaman a `tx()` | Es una trampa para quien lo use después, no un bug activo. Recomendado: que `tx()` de la sesión use su propio cliente |
+| F2-8 | `infra/storage.ts:173-180` | bajo | El borrado definitivo en S3 lista las versiones una sola vez e ignora `IsTruncated`: con más de 1.000 versiones bajo el prefijo quedarían sin borrar | Las claves llevan un UUID por archivo y casi no se reescriben. Recomendado: paginar |
+| F2-9 | `infra/evidence.ts:40,54` con `lib/util.ts:128-138` | bajo | El hash se calcula con `canonicalJson(data)` y se guarda `JSON.stringify(data)`. Coinciden salvo para un valor con `toJSON` propio que no sea una fecha (un `Buffer`): ese evento quedaría como cadena rota al verificar | No encontré ningún llamador que pase algo así, pero no revisé todos: se mira en el bloque de firma y evidencia |
+| F2-10 | `lib/totp.ts:80-87` | informativo | Los códigos de recuperación eligen cada carácter con `byte % 31`: los primeros 8 caracteres del alfabeto salen un 12 % más seguido. Quedan ~49 bits por código | Sin impacto práctico |
+
+#### Para revisar en los bloques que siguen
+
+- La validación de correo `^[^\s@]+@[^\s@]+\.[^\s@]+$` (`agreements/workflows.ts:732` y `:1704`, `identity/scim.ts:659`,
+  `identity/sso.ts:425`) también puede ser cuadrática si el texto llega sin tope de largo. Se verifica el tope de cada
+  entrada en su bloque.
+- `lib/csv.ts` arma el cuerpo de las exportaciones; falta ver en los módulos que lo usan si las celdas que empiezan
+  con `=`, `+`, `-` o `@` se neutralizan (inyección de fórmulas en Excel).
+- 22 archivos leen `process.env` directo (entre ellos `infra/db.ts`, `infra/cells.ts` e `infra/kms.ts`), con reglas
+  propias para vacío e inválido. No es un bug; es candidato de la Fase 3.
+
+#### Sin hallazgos
+
+`infra/queue.ts` (toma con `SKIP LOCKED`, latido, reintentos, apagado y purga), `infra/kms.ts`, `infra/seal.ts`,
+`infra/webhook-outbox.ts`, `lib/ip.ts`, `lib/password-policy.ts`, `lib/errors.ts`, `lib/csp.ts`, `lib/http-body.ts`,
+`lib/expected-tenant.ts` y el resto de `lib/util.ts` (cifrado AES-256-GCM con etiqueta de 16 bytes fija, HMAC con
+separación de propósitos, comparación en tiempo constante).
+
+QA de este bloque (28-Nov-2026): `qa.sh --e2e` verde en 1.009 s con 1.390 tests de la API (8 nuevos); después se sumaron dos casos a los tests y un comentario, verificados con `qa.sh --rapido` y los dos archivos de test. Mutation testing de la API: 95,82 (piso 95) con `test/redact-lineal.test.ts` sumado a `vitest.stryker.config.ts`; sin sumarlo daba 94,81, porque el código nuevo quedaba sin tests enfocados.
 
 ---
 
@@ -296,3 +347,4 @@ Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
 | D-6 | **CI.** No hay workflows; el QA corre por timers en esta máquina. La Fase 6 pide proponer uno | Las suites tardan ~17 min y usan PGlite y Playwright; el costo y qué corre en cada push se decide antes de escribirlo |
 | D-7 | **Cobertura.** No está configurada. Medirla exige sumar `@vitest/coverage-v8` (dependencia nueva) | Misma regla de dependencias que D-5 |
 | D-8 | **Pentest (Fase 7).** Sólo contra la API efímera local que levanta `qa.sh`. `dev.calasign.com` queda fuera salvo el modo pasivo que ya corre el QA nocturno | Dev es un entorno propio, pero dynamic-form ya usa CalaSign para un cliente (argos-seguros, `ARQUITECTURA.md` §9): antes de atacarlo hay que confirmar contra qué entorno apunta |
+| D-9 | **Qué cubre el hash de la evidencia (F2-5).** Sumar `actor_label` (y el id del sobre) al hash de cada evento, con una versión nueva de la fórmula para los eventos futuros | Cambia el formato de la evidencia legal y el verificador tiene que entender las dos versiones; los eventos existentes no se pueden reescribir |

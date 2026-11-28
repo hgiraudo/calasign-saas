@@ -18,7 +18,7 @@ import { authenticate, type Services } from "./context";
 import { tenantBaseUrl } from "./custom-domains";
 import { payloadFor, type Message } from "./notify-format";
 import { brandForEnvelope, productLabel, resolveBrand } from "./white-label/brand";
-import { postToCustomerUrl } from "./webhooks";
+import { destinationErrorText, postToCustomerUrl } from "./webhooks";
 
 const isLocalEnv = () => config.environment === "local";
 
@@ -153,7 +153,7 @@ export async function deliverNotificationJob(
   try {
     result = await postToChannel(it.kind, decrypt(it.url_enc), msg);
   } catch (err) {
-    await recordResult(db, it.id, { status: null, ok: false, error: String((err as Error).message ?? err).slice(0, 500) });
+    await recordResult(db, it.id, { status: null, ok: false, error: destinationErrorText(err).slice(0, 500) });
     throw err;
   }
   await recordResult(db, it.id, { status: result.status, ok: result.ok, error: result.ok ? null : `HTTP ${result.status}: ${result.text}` });
@@ -245,7 +245,7 @@ export async function notificationIntegrationRoutes(app: FastifyInstance, s: Ser
         await recordResult(s.db, r.id, { status: res.status, ok: res.ok, error: res.ok ? null : `HTTP ${res.status}: ${res.text}` });
         return { ok: res.ok, status: res.status, error: res.ok ? null : res.text || `HTTP ${res.status}` };
       } catch (err) {
-        const msg = String((err as Error).message ?? err).slice(0, 300);
+        const msg = destinationErrorText(err).slice(0, 300);
         await recordResult(s.db, r.id, { status: null, ok: false, error: msg });
         return { ok: false, status: null, error: msg };
       }

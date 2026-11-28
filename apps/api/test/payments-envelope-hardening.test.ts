@@ -340,3 +340,41 @@ describe("auditoría fase 2, bloque 5: corrección que quita al pagador", () => 
     expect(await db.one(`SELECT 1 FROM envelope_payments WHERE envelope_id = $1 AND status = 'paid'`, [s.envelope])).toBeTruthy();
   });
 });
+
+describe("auditoría fase 2, bloque 5: fallas del proveedor al iniciar el pago del firmante", () => {
+  /** Cobro de Stripe con un checkout anterior guardado; `respond` contesta cada pedido a la API de Stripe. */
+  async function checkout(respond: (url: string, method: string) => Response) {
+    const { config } = await import("../src/config");
+    const s = await setup({ provider: "stripe" });
+    await db.query(`UPDATE envelope_payments SET checkout_id = 'cs_vieja', status = 'checkout_created' WHERE envelope_id = $1`, [s.envelope]);
+    const real = globalThis.fetch;
+    const saved = config.billing.stripe.webhookSecret;
+    (config.billing.stripe as { webhookSecret: string | null }).webhookSecret = "whsec_x";
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => respond(String(input), init?.method ?? "GET")) as typeof fetch;
+    try {
+      return await app.inject({ method: "POST", url: `/v1/signing/${s.token}/payment/checkout`, payload: {} });
+    } finally {
+      globalThis.fetch = real;
+      (config.billing.stripe as { webhookSecret: string | null }).webhookSecret = saved;
+    }
+  }
+
+  it("F2-59: el detalle del error del proveedor no llega al firmante", async () => {
+    const res = await checkout(
+      () => new Response(JSON.stringify({ error: { message: "Invalid API Key provided: sk_live_****abcd (acct_1Plataforma)" } }), { status: 401 }),
+    );
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error.code).toBe("payment_provider_error");
+    expect(res.json().error.message).not.toMatch(/sk_live|acct_|API Key/);
+  });
+
+  it("F2-60: una sesión que Stripe ya no conoce (404) no traba el pago: se crea otra", async () => {
+    const res = await checkout((url, method) =>
+      method === "GET" || url.includes("cs_vieja")
+        ? new Response(JSON.stringify({ error: { message: "No such checkout.session: cs_vieja", code: "resource_missing" } }), { status: 404 })
+        : new Response(JSON.stringify({ id: "cs_nueva", url: "https://stripe.test/pay/cs_nueva" }), { status: 200 }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.json().url).toBe("https://stripe.test/pay/cs_nueva");
+  });
+});

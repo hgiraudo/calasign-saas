@@ -23,6 +23,7 @@ import { mockPage, mockPageCsp } from "./mock-page";
 import { planById, tenantPlan, usageThisMonth } from "./plans";
 import {
   ProviderError,
+  providerFailure,
   mpCurrencyRetryAfterSeconds,
   mpCancelPreapproval,
   mpCreatePreapproval,
@@ -252,7 +253,7 @@ export async function subscriptionRoutes(app: FastifyInstance, s: Services) {
         providerRef = c.id;
       }
     } catch (err) {
-      if (err instanceof ProviderError) throw new AppError(502, "billing_provider_error", `No se pudo iniciar el pago: ${err.message}`);
+      if (err instanceof ProviderError) throw providerFailure(err, "billing_provider_error", "No se pudo iniciar el pago", req.log);
       throw err;
     }
     await s.db.query(
@@ -280,7 +281,7 @@ export async function subscriptionRoutes(app: FastifyInstance, s: Services) {
     try {
       return { url: await stripeCreatePortal(t.billing_customer_id, `${config.appUrl}/app/settings/billing`) };
     } catch (err) {
-      if (err instanceof ProviderError) throw new AppError(502, "billing_provider_error", err.message);
+      if (err instanceof ProviderError) throw providerFailure(err, "billing_provider_error", "No se pudo abrir el portal de facturación", req.log);
       throw err;
     }
   });
@@ -295,7 +296,7 @@ export async function subscriptionRoutes(app: FastifyInstance, s: Services) {
         throw conflict("use_portal", "Las suscripciones de Stripe se cancelan desde el portal de facturación");
       }
     } catch (err) {
-      if (err instanceof ProviderError) throw new AppError(502, "billing_provider_error", err.message);
+      if (err instanceof ProviderError) throw providerFailure(err, "billing_provider_error", "No se pudo cancelar la suscripción", req.log);
       throw err;
     }
     await applySubscription(s.db, a.tenantId, {
@@ -346,7 +347,7 @@ export async function subscriptionRoutes(app: FastifyInstance, s: Services) {
           if (t?.subscription_id && t.billing_provider === "mercadopago") await mpCancelPreapproval(t.subscription_id);
         } catch (err) {
           if (err instanceof ProviderError)
-            throw new AppError(502, "billing_provider_error", `No se pudo cancelar la suscripción anterior: ${err.message}`);
+            throw providerFailure(err, "billing_provider_error", "No se pudo cancelar la suscripción anterior", req.log);
           throw err;
         }
         await s.db.query(`UPDATE billing_checkouts SET status = 'completed', completed_at = now() WHERE id = $1`, [c.id]);

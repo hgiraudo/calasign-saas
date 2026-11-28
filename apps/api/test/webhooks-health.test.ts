@@ -934,3 +934,17 @@ describe("auditoría fase 2, bloque 5", () => {
     expect(calls).toBe(2);
   });
 });
+
+describe("auditoría fase 2, bloque 5: error de destino que ve el cliente", () => {
+  it("F2-58: un nombre que resuelve a una dirección interna y uno que no existe dan el mismo texto", () => {
+    const internal = Object.assign(new Error("destino no permitido: db.interno resuelve a una dirección interna"), { code: "EPRIVATEADDR" });
+    const missing = Object.assign(new Error("getaddrinfo ENOTFOUND no-existe.interno"), { code: "ENOTFOUND" });
+    const text = wh.destinationErrorText(internal);
+    expect(text).toBe(wh.destinationErrorText(missing));
+    expect(text).not.toMatch(/interno|interna/);
+    // El chequeo previo (sin código de error) también.
+    expect(wh.destinationErrorText(new Error("destino no permitido: 10.0.0.1 resuelve a una dirección interna"))).toBe(text);
+    // Lo demás sigue sirviendo para diagnosticar.
+    expect(wh.destinationErrorText(Object.assign(new Error("connect ECONNREFUSED 1.2.3.4:443"), { code: "ECONNREFUSED" }))).toContain("ECONNREFUSED");
+  });
+});

@@ -38,6 +38,20 @@ export function stripeForm(params: Record<string, unknown>): string {
 }
 
 /**
+ * Error para el cliente cuando falla el proveedor de pagos: mensaje fijo, y el detalle (que puede nombrar la cuenta de
+ * la plataforma o una variable de entorno) sólo al log. Lo ve también el firmante, que no tiene sesión.
+ */
+export function providerFailure(
+  err: ProviderError,
+  code: "payment_provider_error" | "billing_provider_error",
+  what: string,
+  log: { warn: (o: object, m: string) => void },
+): AppError {
+  log.warn({ provider: err.provider, status: err.status, providerCode: err.code ?? null, detail: err.message }, "falló el proveedor de pagos");
+  return new AppError(502, code, `${what}: el proveedor de pagos no respondió como se esperaba. Probá de nuevo en unos minutos.`);
+}
+
+/**
  * Lo que devuelve un alta de checkout o de suscripción. Una respuesta 2xx sin id o sin URL (un proxy o una página de
  * mantenimiento que contesta 200 sin JSON) es una falla del proveedor: si no, el cobro quedaba "con checkout creado" y
  * sin checkout, y el cliente recibía una respuesta sin a dónde ir a pagar.

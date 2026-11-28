@@ -162,6 +162,19 @@ export async function assertPublicDestination(url: string) {
 }
 
 /**
+ * Texto del error de una entrega para mostrarle al cliente. Un nombre que resuelve a una dirección interna y uno que no
+ * existe dan el mismo mensaje: si no, quien administra webhooks podía enumerar los nombres del DNS interno.
+ */
+export function destinationErrorText(e: unknown): string {
+  const err = e as NodeJS.ErrnoException | undefined;
+  const msg = String(err?.message ?? e);
+  if (err?.code === "EPRIVATEADDR" || err?.code === "ENOTFOUND" || err?.code === "EAI_AGAIN" || msg.startsWith("destino no permitido")) {
+    return "no se pudo resolver el destino, o no es una dirección pública";
+  }
+  return msg;
+}
+
+/**
  * `lookup` para sockets salientes hacia destinos que elige el cliente: resuelve y rechaza direcciones internas
  * en la MISMA resolución que usa la conexión. Así no hay ventana entre validar y conectar (DNS rebinding).
  */
@@ -784,7 +797,7 @@ async function deliverOne(d: Deps, deliveryId: string, attempt: number, manual: 
     responseText = res.text.slice(0, 1000);
     if (res.status < 200 || res.status >= 300) error = `HTTP ${res.status}`;
   } catch (e) {
-    error = String((e as Error).message ?? e).slice(0, 500);
+    error = destinationErrorText(e).slice(0, 500);
   }
 
   const ok = error === null;

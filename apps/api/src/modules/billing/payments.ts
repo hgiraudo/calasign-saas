@@ -23,6 +23,7 @@ import { assertLinkCurrent, resolveToken } from "../signing";
 import { resolveSignerReturn, returnTokenEncToStore, sendNeutralReturn, setSignerReturnCookie, signerReturnUrl } from "../signer-return";
 import {
   ProviderError,
+  providerFailure,
   mpCreatePreference,
   mpExpirePreference,
   mpRefundPayment,
@@ -299,15 +300,14 @@ export async function closeStaleCheckouts(d: { db: Db; log: { error: (o: object,
   for (const p of rows) {
     try {
       let outcome = "expired";
-      if (p.provider === "stripe") outcome = await stripeExpireCheckoutSession(p.checkout_id);
-      else if (p.provider === "mercadopago") {
-        // Una preferencia que Mercado Pago ya no conoce no se puede pagar: se da por cerrada (antes se reintentaba
-        // en cada barrido, para siempre).
-        outcome = await mpExpirePreference(p.checkout_id).catch((err) => {
-          if (err instanceof ProviderError && err.status === 404) return "not_found";
-          throw err;
-        });
-      }
+      // Un checkout que el proveedor ya no conoce no se puede pagar: se da por cerrado (antes se reintentaba en cada
+      // barrido, para siempre).
+      const unknownIsClosed = (err: unknown) => {
+        if (err instanceof ProviderError && err.status === 404) return "not_found";
+        throw err;
+      };
+      if (p.provider === "stripe") outcome = await stripeExpireCheckoutSession(p.checkout_id).catch(unknownIsClosed);
+      else if (p.provider === "mercadopago") outcome = await mpExpirePreference(p.checkout_id).catch(unknownIsClosed);
       // "complete": se pagó antes de poder cerrarla; el webhook lo acredita y queda a la vista en la evidencia.
       // Marca y evento juntos, con el sobre bloqueado: sin el bloqueo, un webhook de pago simultáneo tomaba el mismo
       // número de evento, el de cierre fallaba (UNIQUE) y, ya marcado como cerrado, no se reintentaba nunca.
@@ -689,7 +689,12 @@ export async function paymentRoutes(app: FastifyInstance, s: Services) {
     // podría pagar los dos y el segundo cobro quedaría sin acreditar (markPaymentPaid lo ignora).
     try {
       if (p.provider === "stripe" && p.checkout_id) {
-        const prev = await stripeGetCheckoutSession(p.checkout_id);
+        // Una sesión que Stripe ya no conoce (404, p. ej. después de cambiar las claves) no se puede pagar: se crea otra
+        // (antes el firmante recibía 502 cada vez y el sobre quedaba trabado).
+        const prev = await stripeGetCheckoutSession(p.checkout_id).catch((err) => {
+          if (err instanceof ProviderError && err.status === 404) return { status: "not_found", url: null };
+          throw err;
+        });
         if (prev.status === "open" && prev.url) {
           await rememberReturn();
           return { url: prev.url };
@@ -704,7 +709,7 @@ export async function paymentRoutes(app: FastifyInstance, s: Services) {
         return { url: p.checkout_url as string };
       }
     } catch (err) {
-      if (err instanceof ProviderError) throw new AppError(502, "payment_provider_error", `No se pudo iniciar el pago: ${err.message}`);
+      if (err instanceof ProviderError) throw providerFailure(err, "payment_provider_error", "No se pudo iniciar el pago", req.log);
       throw err;
     }
 
@@ -760,7 +765,7 @@ export async function paymentRoutes(app: FastifyInstance, s: Services) {
         url = c.url;
       }
     } catch (err) {
-      if (err instanceof ProviderError) throw new AppError(502, "payment_provider_error", `No se pudo iniciar el pago: ${err.message}`);
+      if (err instanceof ProviderError) throw providerFailure(err, "payment_provider_error", "No se pudo iniciar el pago", req.log);
       throw err;
     }
     const open = await s.db.tx(async (t) => {

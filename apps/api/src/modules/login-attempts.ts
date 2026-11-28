@@ -121,6 +121,14 @@ export async function takeTwoFactorAttempt(db: Db, userId: string) {
 }
 
 /**
+ * Código correcto en una acción de la cuenta con la sesión ya abierta (desactivar la 2FA, regenerar los códigos de
+ * recuperación): vacía sólo el cupo de códigos. No es un ingreso: ni toca el cupo de la red ni la recuerda.
+ */
+export async function clearTwoFactorCodeAttempts(db: Db, userId: string) {
+  await db.query(`DELETE FROM login_attempts WHERE user_id = $1 AND scope = '2fa'`, [userId]);
+}
+
+/**
  * Código correcto: vacía el cupo de códigos y el de la red desde la que se ingresó la contraseña, y recuerda la red (el
  * intento de contraseña ya se devolvió al techo con passwordAccepted).
  */

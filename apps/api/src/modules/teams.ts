@@ -43,7 +43,14 @@ import { authenticate, clientInfo, sessionAliveSql, sessionCookieToken, type Aut
 import { assertSessionAllowed } from "./identity/sso";
 import { assertInvitationCapacity, tenantPlan } from "./billing/plans";
 import { actingPerson, clearConsoleRemoval, recordConsoleRemoval, revokeMemberAccess } from "./member-access";
-import { clearLoginAttempts, clearTwoFactorAttempts, passwordAccepted, takeLoginAttempt, takeTwoFactorAttempt } from "./login-attempts";
+import {
+  clearLoginAttempts,
+  clearTwoFactorAttempts,
+  clearTwoFactorCodeAttempts,
+  passwordAccepted,
+  takeLoginAttempt,
+  takeTwoFactorAttempt,
+} from "./login-attempts";
 import { assertRecentAuth, openPasswordSession } from "./sessions";
 import { enqueueSecurityNotice } from "./security-notices";
 import { assertPasswordStrength } from "../lib/password-policy";
@@ -1308,7 +1315,11 @@ export async function teamRoutes(app: FastifyInstance, s: Services) {
       [a.userId],
     );
     if (required) throw conflict("2fa_required_by_tenant", "Alguna de tus organizaciones exige verificación en dos pasos");
+    // El mismo cupo de códigos por cuenta que el segundo paso del ingreso (login-attempts.ts): sin él, con una cookie
+    // de sesión robada se podía probar el código sin tope desde muchas IP (el límite de la ruta es por IP).
+    await takeTwoFactorAttempt(s.db, a.userId);
     if (!(await checkSecondFactor(s.db, a.userId, code))) throw badRequest("invalid_code", "Código incorrecto");
+    await clearTwoFactorCodeAttempts(s.db, a.userId);
     await s.db.query(
       `UPDATE users SET totp_secret_enc = NULL, totp_pending_enc = NULL, totp_enabled_at = NULL, totp_recovery_hashes = '{}', totp_last_step = NULL WHERE id = $1`,
       [a.userId],
@@ -1327,7 +1338,10 @@ export async function teamRoutes(app: FastifyInstance, s: Services) {
     const { code, password } = TotpReauthInput.parse(req.body);
     // Antes de consumir el código: sin re-autenticación no se gasta un paso TOTP.
     await assertRecentAuth(s.db, req, a.userId, password);
+    // Cupo de códigos de la cuenta, como en /v1/me/2fa/disable.
+    await takeTwoFactorAttempt(s.db, a.userId);
     if ((await checkSecondFactor(s.db, a.userId, code)) !== "totp") throw badRequest("invalid_code", "Código incorrecto");
+    await clearTwoFactorCodeAttempts(s.db, a.userId);
     const codes = generateRecoveryCodes();
     await s.db.query(`UPDATE users SET totp_recovery_hashes = $2 WHERE id = $1`, [a.userId, codes.map((c) => sha256Hex(normalizeRecoveryCode(c)))]);
     await auditAccountSecurity(req, a, "user.2fa_recovery_regenerated");

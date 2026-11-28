@@ -3,7 +3,7 @@
 > Rama `refactor/auditoria-20261128`, creada desde `main` en `70187ce` el 28-Nov-2026, en un worktree propio
 > (`~/cala/calasign-auditoria`: el checkout principal lo usan otras sesiones y los timers de QA y mantenimiento).
 > Este documento acumula todo lo que encuentre la auditoría. Estado: **Fases 0 (inventario) y 1 (código muerto)
-> terminadas; Fase 2 en curso** (bloque 1 de `infra/` y `lib/` hecho); las fases 3 a 7 todavía no empezaron.
+> terminadas; Fase 2 en curso** (hechos el bloque 1, `infra/` y `lib/`, y el bloque 2, acceso, sesiones e identidad); las fases 3 a 7 todavía no empezaron.
 >
 > No reemplaza a los documentos que ya existen: la arquitectura está en [`ARQUITECTURA.md`](ARQUITECTURA.md), las
 > reglas en [`estandares/`](estandares/README.md) y el pentest interno anterior en
@@ -17,6 +17,7 @@
 - [2. Hallazgos](#2-hallazgos)
   - [2.1 Fase 1: código muerto](#21-fase-1-código-muerto)
   - [2.2 Fase 2, bloque 1: infra y lib](#22-fase-2-bloque-1-appsapisrcinfra-y-appsapisrclib)
+  - [2.3 Fase 2, bloque 2: acceso, sesiones e identidad](#23-fase-2-bloque-2-acceso-sesiones-e-identidad)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -331,6 +332,68 @@ separación de propósitos, comparación en tiempo constante).
 
 QA de este bloque (28-Nov-2026): `qa.sh --e2e` verde en 1.009 s con 1.390 tests de la API (8 nuevos); después se sumaron dos casos a los tests y un comentario, verificados con `qa.sh --rapido` y los dos archivos de test. Mutation testing de la API: 95,82 (piso 95) con `test/redact-lineal.test.ts` sumado a `vitest.stryker.config.ts`; sin sumarlo daba 94,81, porque el código nuevo quedaba sin tests enfocados.
 
+### 2.3 Fase 2, bloque 2: acceso, sesiones e identidad
+
+18 archivos, 8.112 líneas. El núcleo (`context`, `access`, `auth`, `sessions`, `login-attempts`, `member-access`,
+`owner-check`, `oauth-tokens`, `security-notices`) lo leí entero. `oauth.ts` con `teams.ts`, y `identity/`, los
+leyeron enteros dos revisores de sólo lectura; cada hallazgo suyo que se corrigió lo reproduje con un test antes del
+fix, y los que no se corrigieron los comprobé leyendo el código que citan, salvo donde se indica.
+
+#### Corregido
+
+| # | Dónde | Severidad | Qué pasaba | Fix | Test |
+|---|---|---|---|---|---|
+| F2-11 | `identity/sso.ts:425,464` (correo que manda el IdP), `identity/scim.ts:659` (alta SCIM), `agreements/workflows.ts:732,1704` | **alto** | **Bloqueo del proceso con un correo armado.** La validación `^[^\s@]+@[^\s@]+\.[^\s@]+$` es cuadrática (`a@` + miles de puntos + `@`) y recibía valores sin tope de largo: el `email` del token OIDC o del SAML (hasta 1 MB) y `emails[].value` de SCIM (cuerpo de 1 MB). Reproducido: un POST a `/scim/v2/Users` con 60.000 caracteres bloqueó la API 7,4 s; con 1 MB son decenas de minutos (extrapolado). Hace falta ser propietario de una organización con SSO o tener un token SCIM: no es anónimo, pero una sola organización deja sin servicio a todas | `isEmailShaped` en `lib/util.ts`: la misma regla en tiempo lineal, con tope de 320 caracteres. La usan los cinco sitios | `test/account-hardening-bloque2.test.ts` (el POST de 60.000 caracteres) y `test/util.test.ts` (mismo resultado que la expresión en 25 casos de borde y 5.000 textos al azar; 1 MB en menos de 0,5 s) |
+| F2-12 | `identity/sso.ts:810` (`GET /v1/auth/sso/start`, `login_hint`) | medio | La misma expresión, **sin autenticación**: el tope es el de las cabeceras de Node (16 KB), unos 0,6 s de proceso bloqueado por pedido, con 30 pedidos por minuto por IP | El mismo `isEmailShaped` | Cubierto por los tests unitarios de `isEmailShaped` (no hay test de la ruta) |
+| F2-13 | `teams.ts:1302-1311` (`POST /v1/me/2fa/disable`) y `:1324-1330` (`POST /v1/me/2fa/recovery-codes`) | medio | **El código de la 2FA se podía probar sin cupo por cuenta.** El cupo de 10 códigos en 15 minutos sólo se aplicaba en el segundo paso del ingreso. En estas dos rutas el único freno era el límite por IP: con una cookie de sesión robada y muchas IP se llega al código por fuerza bruta (hasta 3 códigos válidos por ventana sobre 1.000.000) y se apaga la 2FA o se obtienen códigos de recuperación. `ARQUITECTURA.md` ya decía que el cupo era por cuenta | Las dos rutas toman el cupo (`takeTwoFactorAttempt`) antes de verificar y lo vacían con el código correcto (`clearTwoFactorCodeAttempts`) | `test/account-hardening-bloque2.test.ts`: tras 10 códigos incorrectos desde 10 IP, el correcto da 429 y la 2FA sigue activa |
+| F2-14 | `identity/scim.ts:275-296` (`applyUserAttrs`) y `:218` (`assertVerifiedDomain`) | medio | **PATCH y PUT de un usuario SCIM cambiaban el correo sin validar el formato**, y el control de dominio verificado miraba `split("@")[1]`. `x@dominio-verificado.com@otro.com` pasaba el control y quedaba como correo de la cuenta. Reproducido. Sólo afecta a usuarios sin otras organizaciones, que no son propietarios ni tienen más permisos que el rol por defecto de SCIM | El cambio de correo exige `isEmailShaped` (una sola `@`) y el dominio se toma después de la última `@` | Mismo archivo: cuatro correos inválidos por PATCH y uno por PUT dan 400 y el correo no cambia; un cambio válido sigue funcionando |
+| F2-15 | `identity/scim.ts:846,854` (PATCH de grupo) | bajo | El nombre del grupo se guardaba con `String(valor)` sin validar: `null` quedaba como «null», un objeto como «[object Object]», y vacío como vacío. POST y PUT sí validaban | La misma regla que POST y PUT (texto de 1 a 200 caracteres, sin espacios a los lados) | Mismo archivo |
+
+Cambios de comportamiento observable: un correo de más de 320 caracteres ahora se rechaza en SSO, SCIM y workflows
+(F2-11); las rutas de desactivar la 2FA y regenerar códigos responden 429 `too_many_attempts` después de 10 códigos
+incorrectos en 15 minutos (F2-13), y esos fallos cuentan en el mismo cupo que el segundo paso del ingreso; SCIM
+responde 400 donde antes guardaba un correo o un nombre de grupo inválido (F2-14, F2-15), y el nombre de grupo de un
+PATCH se guarda sin espacios a los lados.
+
+Efecto a tener presente de F2-13: quien tenga una cookie de sesión robada puede agotar el cupo de códigos y dejar a la
+persona 15 minutos sin poder pasar el segundo paso del ingreso. Es el mismo efecto que ya tenía fallar códigos en el
+ingreso, y es preferible a poder adivinar el código.
+
+#### Encontrado y no corregido
+
+| # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
+|---|---|---|---|---|
+| F2-16 | `oauth.ts:554-665` (canje de código y de refresh) contra las revocaciones: `oauth.ts:128-130`, `:864-881`, `:972-992`, `teams.ts:1234-1243`, `auth.ts:294`, `sessions.ts:138`, `member-access.ts:72` | medio | **Una revocación no alcanza a los tokens que se están emitiendo en ese instante.** Las transacciones son READ COMMITTED: el `UPDATE … SET revoked_at` de «desconectar la app», «cerrar todas las sesiones», restablecer la contraseña o activar la 2FA no ve el par de tokens que un refresh simultáneo insertó y todavía no confirmó. Ese par queda vigente y se sigue renovando cada 30 días; como el consentimiento ya se borró, la app tampoco figura en «Apps conectadas». La ventana son milisegundos, pero una app maliciosa puede refrescar en bucle para acertarla. El PATCH de scopes de una app además no corre en una transacción | No se puede reproducir en la suite: PGlite usa una sola conexión. El análisis es por lectura y por la semántica de Postgres. El fix toca todos los emisores y revocadores (un candado sobre la fila de la app o del consentimiento) y necesita un test contra un Postgres real: decisión D-10 |
+| F2-17 | `identity/providers.ts:148-157,259` con `identity/kyc.ts:186,404-415` | medio | **Abandonar la página del proveedor de identidad consume un intento del firmante.** Los estados `expired` y `abandoned` de Veriff y `expired` de Truora se tratan como `declined`. Con 3 intentos, quien abre y cierra la página tres veces queda bloqueado, con `recipient.identity_failed` en la evidencia, sin que el proveedor haya decidido nada. El propio módulo dice lo contrario para su vencimiento interno («no hubo una decisión», `kyc.ts:472-478`) | Cambia qué se escribe en la evidencia y cuándo se bloquea a un firmante: decisión D-11 |
+| F2-18 | `identity/kyc.ts:379,575,874` | bajo | Mientras el proveedor responde «en revisión», la consulta que hace la página del firmante cada 5 s renueva `updated_at`, y la verificación no vence nunca por tiempo mientras la pestaña siga abierta. El comentario de `kyc.ts:472-478` y `VERIFICACION-IDENTIDAD.md` dicen que esa consulta no corre el plazo | Va junto con F2-17 (el mismo flujo de estados). Recomendado: no tocar `updated_at` si el estado guardado ya es «en revisión» |
+| F2-19 | `teams.ts:531-566` (invitar) | bajo | Si el envío del correo falla, la ruta responde 500 después de haber revocado la invitación anterior y creado la nueva: el link viejo ya no sirve, nadie tiene el nuevo y la auditoría no registra nada | Recomendado: auditar dentro de la transacción y, si el correo falla, responder 201 con el link y un aviso, como ya se hace con las direcciones suprimidas |
+| F2-20 | `identity/sso.ts:477,532-534` | bajo | Dos ingresos SSO simultáneos del mismo usuario nuevo: el segundo choca con el índice único del correo y vuelve a la pantalla de ingreso con error. Reintentando entra; no queda estado inconsistente | Recomendado: releer el usuario dentro de la transacción |
+| F2-21 | `identity/scim.ts:44-45` (filtro SCIM) | bajo | El filtro, ya con tope de 512 caracteres, cuesta unos 60 ms de proceso por pedido con 512 espacios. Sólo con un token SCIM válido. Medido por el revisor; no lo repetí | Recomendado: bajar el tope o quitar el `\s*` inicial |
+| F2-22 | `auth.ts:170` (login) | informativo | El login responde 429 `too_many_attempts` sólo para cuentas que existen: tras 10 intentos se sabe si un correo está registrado. El alta ya lo revela con `email_taken` | No agrega información a lo que ya es público |
+
+#### Sospechas sin confirmar (de los revisores; no las verifiqué)
+
+- Desafío de 2FA abierto al aceptar una invitación (`teams.ts:779`, `:1384`): si el correo de la cuenta cambia por
+  SCIM en esos 10 minutos, se uniría una cuenta cuyo correo ya no es el invitado. Falta ver si el cambio de correo por
+  SCIM borra los desafíos pendientes de todas las organizaciones.
+- `validateAuthorize` (`oauth.ts:243-275`) no compara la organización de la app con la de quien autoriza. Parece a
+  propósito (la pantalla muestra de quién es la app); falta confirmarlo como decisión de producto.
+- `fetchJson` (`identity/providers.ts:86`) mete hasta 300 caracteres del cuerpo de error de Veriff o Truora en el
+  mensaje que va al log. Falta ver si esos cuerpos repiten el nombre o el documento del firmante.
+- El JWT del webhook de Truora se acepta sin `exp` (`identity/providers.ts:308`). Sin escenario con impacto.
+
+#### Sin hallazgos
+
+`context.ts` (sesión, API key y token OAuth; cookie `__Host-`), `access.ts` (política por ruta con rechazo por
+defecto, control de escalada al crear una API key), `sessions.ts`, `login-attempts.ts` (contadores atómicos),
+`member-access.ts`, `owner-check.ts`, `oauth-tokens.ts` (scopes con rechazo por defecto, tope de las familias SSO).
+Según los revisores, sin hallazgos en el resto de `oauth.ts` (PKCE obligatorio, `redirect_uri` exacta, secretos sólo
+como hash, doble canje serializado), de `teams.ts` (roles, último propietario, invitaciones, grupos), de `sso.ts`
+(validación del token OIDC, firma y anti-replay de SAML, destinos salientes), de `kyc.ts` y de `providers.ts` (firmas
+de webhooks en tiempo constante sobre el cuerpo crudo).
+
+QA de este bloque (28-Nov-2026): `qa.sh --e2e` verde en 1.182 s con 1.400 tests de la API (10 nuevos). Mutation testing de la API: 95,91 (piso 95), sin mutantes vivos en `isEmailShaped`.
+
 ---
 
 ## 3. Requiere decisión
@@ -348,3 +411,5 @@ Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
 | D-7 | **Cobertura.** No está configurada. Medirla exige sumar `@vitest/coverage-v8` (dependencia nueva) | Misma regla de dependencias que D-5 |
 | D-8 | **Pentest (Fase 7).** Sólo contra la API efímera local que levanta `qa.sh`. `dev.calasign.com` queda fuera salvo el modo pasivo que ya corre el QA nocturno | Dev es un entorno propio, pero dynamic-form ya usa CalaSign para un cliente (argos-seguros, `ARQUITECTURA.md` §9): antes de atacarlo hay que confirmar contra qué entorno apunta |
 | D-9 | **Qué cubre el hash de la evidencia (F2-5).** Sumar `actor_label` (y el id del sobre) al hash de cada evento, con una versión nueva de la fórmula para los eventos futuros | Cambia el formato de la evidencia legal y el verificador tiene que entender las dos versiones; los eventos existentes no se pueden reescribir |
+| D-10 | **Revocaciones de OAuth contra emisiones simultáneas (F2-16).** Un candado compartido que tomen los canjes y bloqueen las revocaciones, y el PATCH de scopes dentro de una transacción | No se puede probar sobre PGlite: hace falta un test contra un Postgres real, que hoy la suite no tiene. Tocar siete puntos de revocación sin ese test es arriesgado |
+| D-11 | **Abandonar la verificación de identidad consume un intento (F2-17, F2-18).** Tratar `expired` y `abandoned` del proveedor como vencimiento sin intento | Cambia qué eventos quedan en la evidencia y cuándo se bloquea a un firmante: es una regla de producto |

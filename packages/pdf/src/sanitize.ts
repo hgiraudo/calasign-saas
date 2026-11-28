@@ -214,14 +214,15 @@ export function hasSignedSignatureFields(doc: PDFDocument): boolean {
     return ft === "Sig" && dictOf(ctx, v) !== undefined;
   };
   const seen = new Set<PDFDict>();
-  const stack = [...arrayOf(ctx, dictOf(ctx, doc.catalog.get(N("AcroForm")))?.get(N("Fields")))];
-  for (const p of doc.getPages()) stack.push(...arrayOf(ctx, p.node.get(N("Annots"))));
+  const stack: (PDFObject | undefined)[] = arrayOf(ctx, dictOf(ctx, doc.catalog.get(N("AcroForm")))?.get(N("Fields"))).slice();
+  // Sin spread: con un arreglo de más de ~125.000 elementos, `push(...arr)` tira RangeError (un 500 sin tipar).
+  for (const p of doc.getPages()) for (const a of arrayOf(ctx, p.node.get(N("Annots")))) stack.push(a);
   while (stack.length && seen.size < 100_000) {
     const d = dictOf(ctx, stack.pop());
     if (!d || seen.has(d)) continue;
     seen.add(d);
     if (isSigned(d)) return true;
-    stack.push(...arrayOf(ctx, d.get(N("Kids"))));
+    for (const k of arrayOf(ctx, d.get(N("Kids")))) stack.push(k);
   }
   return false;
 }
@@ -276,6 +277,9 @@ export async function flattenForm(doc: PDFDocument, strict: boolean): Promise<{ 
 }
 
 /** Regenera las apariencias; true si con NeedAppearances alguna no se pudo regenerar y quedó la guardada. */
+/** Largo máximo del valor de un campo de texto multilínea cuya apariencia se regenera (ver regenerateAppearances). */
+const MAX_REGENERATED_MULTILINE_CHARS = 1000;
+
 async function regenerateAppearances(doc: PDFDocument, acro: PDFDict, strict: boolean): Promise<boolean> {
   const ctx = doc.context;
   const needAppearances = resolve(ctx, acro.get(N("NeedAppearances")));
@@ -295,6 +299,11 @@ async function regenerateAppearances(doc: PDFDocument, acro: PDFDict, strict: bo
       const value = field instanceof PDFTextField ? (field.getText() ?? "") : field.getSelected().join("");
       const missing = field.acroField.getWidgets().some((w) => !(w.getAppearances()?.normal instanceof PDFStream));
       if (!need && !(missing && value)) continue;
+      // pdf-lib busca el tamaño de fuente de un campo multilínea partiendo el texto entero en cada intento: cuadrático
+      // (4.000 caracteres, 5 s; 8.000, 30 s, con el hilo ocupado). Por encima del tope no se regenera: como con un texto
+      // que no se puede dibujar, se conserva la apariencia guardada o, sin ninguna, al subir se rechaza.
+      if (field instanceof PDFTextField && value.length > MAX_REGENERATED_MULTILINE_CHARS && field.isMultiline())
+        throw new Error("texto multilínea demasiado largo para regenerar su apariencia");
       font ??= await doc.embedFont(StandardFonts.Helvetica);
       field.defaultUpdateAppearances(font);
     } catch {
@@ -418,6 +427,19 @@ export function stripActiveContent(doc: PDFDocument, catalog: boolean): void {
   for (const d of allDicts(ctx)) {
     d.delete(N("AF"));
     d.delete(N("EF"));
+  }
+  // /Annots y /AA en los nodos intermedios del árbol de páginas (/Pages): no son heredables según la norma, pero pdf.js
+  // sí resuelve /Annots heredado y lo dibuja, mientras que el sellado copia sólo lo de cada página. El firmante veía un
+  // sello tapando «100» con «999» y se sellaba «100»; y esas anotaciones no pasaban por la limpieza de abajo.
+  const ancestors = new Set<PDFDict>();
+  for (const page of doc.getPages()) {
+    let cur = dictOf(ctx, page.node.get(N("Parent")));
+    for (let i = 0; cur && i < 64 && !ancestors.has(cur); i++) {
+      ancestors.add(cur);
+      cur.delete(N("Annots"));
+      cur.delete(N("AA"));
+      cur = dictOf(ctx, cur.get(N("Parent")));
+    }
   }
   for (const page of doc.getPages()) {
     page.node.delete(N("AA"));
@@ -857,7 +879,7 @@ export function dropUnreachable(doc: PDFDocument): void {
     } else if (o instanceof PDFDict) {
       for (const [, v] of o.entries()) stack.push(v);
     } else if (o instanceof PDFArray) {
-      stack.push(...o.asArray());
+      for (const v of o.asArray()) stack.push(v);
     } else if (o instanceof PDFStream) {
       stack.push(o.dict);
     }

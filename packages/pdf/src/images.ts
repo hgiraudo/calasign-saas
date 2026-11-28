@@ -24,6 +24,26 @@ export function assertPngSize(bytes: Uint8Array, maxPixels = MAX_PNG_PIXELS): vo
   const d = pngDimensions(bytes);
   if (!d || d.width === 0 || d.height === 0) throw new Error("PNG sin cabecera válida");
   if (d.width * d.height > maxPixels) throw new Error(`PNG demasiado grande (${d.width}×${d.height})`);
+  if (isAnimatedPng(bytes)) throw new Error("PNG animado: no se admite");
+}
+
+/**
+ * ¿El PNG trae chunks de animación (APNG: acTL, fcTL, fdAT)? El tope de píxeles mira sólo el IHDR, y el decodificador
+ * procesa cada cuadro con el tamaño que declara su fcTL antes de avisar que no admite animaciones: un archivo de 524
+ * bytes con IHDR de 1×1 y seis cuadros de 5000×5000 ocupaba 1 GB y bloqueaba el proceso 5 s. Recorre los encabezados
+ * de los chunks (8 bytes cada uno), sin leer los datos.
+ */
+function isAnimatedPng(bytes: Uint8Array): boolean {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 8;
+  while (pos + 8 <= bytes.length) {
+    const len = dv.getUint32(pos);
+    const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+    if (type === "acTL" || type === "fcTL" || type === "fdAT") return true;
+    if (type === "IEND") return false;
+    pos += 12 + len;
+  }
+  return false;
 }
 
 /**

@@ -20,6 +20,7 @@ import {
   type PDFObject,
 } from "pdf-lib";
 import { findLastStartXref } from "./incremental";
+import { xrefStreamFits } from "./stream-budget";
 
 export type ChangesAfter = "none" | "evidence_only" | "content";
 
@@ -843,6 +844,15 @@ function readXrefStream(stream: PDFRawStream, shift: number): XrefSection {
     return v;
   };
   const rowLen = w[0] + w[1] + w[2];
+  // Lo declarado tiene que entrar en los datos: con /W [0 0 0] el control de más abajo no cortaba nunca.
+  if (
+    !xrefStreamFits(
+      w,
+      index.filter((_, i) => i % 2 === 1),
+      data.length,
+    )
+  )
+    throw new Error("xref stream inconsistente");
   const entries: XrefEntry[] = [];
   let pos = 0;
   for (let i = 0; i + 1 < index.length; i += 2) {

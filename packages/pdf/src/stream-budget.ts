@@ -144,6 +144,47 @@ if (!DecodeStream.prototype.__calasignBudget) {
   DecodeStream.prototype.__calasignBudget = true;
 }
 
+// Otro tope que pdf-lib no tiene: su lector de xref streams crea una entrada (y un PDFRef) por cada unidad que declara
+// /Index (o /Size), lea o no bytes. Con `/W [0 0 0] /Index [0 2000000000]` y el stream vacío, un PDF de 713 bytes
+// agotaba la memoria del proceso (FATAL ERROR, no es un error atrapable) desde cualquier ruta que carga un PDF de
+// afuera. Las entradas declaradas tienen que entrar en los bytes del stream.
+type XrefStreamParser = { byteWidths: number[]; subsections: { firstObjectNumber: number; length: number }[]; bytes: { length: number } };
+const PDFXRefStreamParser = require("pdf-lib/cjs/core/parser/PDFXRefStreamParser").default as {
+  prototype: { parseEntries(this: XrefStreamParser): unknown[]; __calasignBounded?: true };
+};
+if (!PDFXRefStreamParser.prototype.__calasignBounded) {
+  const parseEntries = PDFXRefStreamParser.prototype.parseEntries;
+  PDFXRefStreamParser.prototype.parseEntries = function (this: XrefStreamParser) {
+    if (
+      !xrefStreamFits(
+        this.byteWidths,
+        this.subsections.map((s) => s.length),
+        this.bytes.length,
+      )
+    )
+      throw new DecodeBudgetError();
+    return parseEntries.call(this);
+  };
+  PDFXRefStreamParser.prototype.__calasignBounded = true;
+}
+
+/**
+ * ¿Las entradas que declara un xref stream entran en sus `available` bytes? Anchos de /W enteros de 0 a 8 con suma
+ * mayor que 0, y cantidades de /Index enteras y no negativas.
+ */
+export function xrefStreamFits(widths: readonly number[], counts: readonly number[], available: number): boolean {
+  if (widths.length !== 3 || !widths.every((w) => Number.isInteger(w) && w >= 0 && w <= 8)) return false;
+  const rowLen = widths[0] + widths[1] + widths[2];
+  if (rowLen <= 0) return false;
+  let total = 0;
+  for (const n of counts) {
+    if (!Number.isSafeInteger(n) || n < 0) return false;
+    total += n;
+    if (total * rowLen > available) return false;
+  }
+  return true;
+}
+
 /**
  * Corre `fn` con un tope total de descompresión. pdf-lib a veces atrapa el error de un objeto que no puede leer y sigue
  * (recupera el documento sin ese objeto): por eso, si el tope se superó en cualquier momento, el resultado se descarta.

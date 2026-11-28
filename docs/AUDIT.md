@@ -3,7 +3,7 @@
 > Rama `refactor/auditoria-20261128`, creada desde `main` en `70187ce` el 28-Nov-2026, en un worktree propio
 > (`~/cala/calasign-auditoria`: el checkout principal lo usan otras sesiones y los timers de QA y mantenimiento).
 > Este documento acumula todo lo que encuentre la auditoría. Estado: **Fases 0 (inventario) y 1 (código muerto)
-> terminadas; Fase 2 en curso** (hechos el bloque 1, `infra/` y `lib/`, y el bloque 2, acceso, sesiones e identidad); las fases 3 a 7 todavía no empezaron.
+> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; y 3, firma y evidencia); las fases 3 a 7 todavía no empezaron.
 >
 > No reemplaza a los documentos que ya existen: la arquitectura está en [`ARQUITECTURA.md`](ARQUITECTURA.md), las
 > reglas en [`estandares/`](estandares/README.md) y el pentest interno anterior en
@@ -18,6 +18,7 @@
   - [2.1 Fase 1: código muerto](#21-fase-1-código-muerto)
   - [2.2 Fase 2, bloque 1: infra y lib](#22-fase-2-bloque-1-appsapisrcinfra-y-appsapisrclib)
   - [2.3 Fase 2, bloque 2: acceso, sesiones e identidad](#23-fase-2-bloque-2-acceso-sesiones-e-identidad)
+  - [2.4 Fase 2, bloque 3: firma y evidencia](#24-fase-2-bloque-3-firma-y-evidencia)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -394,6 +395,70 @@ de webhooks en tiempo constante sobre el cuerpo crudo).
 
 QA de este bloque (28-Nov-2026): `qa.sh --e2e` verde en 1.182 s con 1.400 tests de la API (10 nuevos). Mutation testing de la API: 95,91 (piso 95), sin mutantes vivos en `isEmailShaped`.
 
+### 2.4 Fase 2, bloque 3: firma y evidencia
+
+28 archivos, 8.399 líneas. Leí enteros `evidence`, `evidence-seal`, `custody`, `verify` y seis auxiliares
+(`trust-certificates`, `download-evidence`, `pdf-source`, `fieldvalues`, `stamp-fields`, `anchors`). Dos revisores de
+sólo lectura leyeron enteros, por un lado, `envelopes`, `signing`, `signer-token`, `signer-return`,
+`signature-handoff`, `participants`, `otp`, `embed`, `envelope-oneshot` y `attachments`; por el otro, `jobs`,
+`certsign`, `certsign-requirements`, `reminders`, `retention` y `file-cleanup`. Ninguno encontró nada crítico ni alto
+en su parte. Lo corregido se reprodujo antes con un test; lo no corregido lo comprobé leyendo el código citado sólo
+donde se indica.
+
+#### Corregido
+
+| # | Dónde | Severidad | Qué pasaba | Fix | Test |
+|---|---|---|---|---|---|
+| F2-23 | `custody.ts:26-35` (`parseP12`, `POST /v1/certificates`) | **alto** | **Un `.p12` de 1,4 KB bloqueaba la API más de una hora.** El archivo dice cuántas iteraciones usar para derivar sus claves (MAC, bolsa de la clave, bolsa de certificados) y node-forge las ejecuta en JavaScript, sin tope y sin ceder el hilo. Medido: 1.000.000 de iteraciones, 2,3 s; con el contador en 2.000 millones y el mismo tamaño, unos 80 minutos (extrapolado). El costo se paga antes de verificar el MAC: no hace falta un certificado válido ni la contraseña. Alcanza con `settings:manage` en cualquier organización y afecta a todas | Tope de 300.000 iteraciones en las tres derivaciones por las que pasa forge al abrir el archivo; por encima, 400 `invalid_p12` con un mensaje que pide exportarlo de nuevo. OpenSSL y Windows exportan con 2.000 a 10.000; keytool, hasta 100.000 | `test/p12-iteraciones.test.ts`: contador del MAC en 3.000.000 y en 2.000.000.000, y contador de las bolsas en 400.000 con 3DES y con AES-256; los `.p12` normales siguen abriendo |
+| F2-24 | `download-evidence.ts:38-48` | bajo | Una descarga explícita del firmante en un sobre **rechazado** agregaba `document.downloaded` a la evidencia, después de `recipient.declined`. La regla escrita (`ARQUITECTURA.md`, «Links de firma») es que la evidencia de un sobre anulado, rechazado o vencido no suma eventos. Un sobre rechazado sigue mostrando sus documentos, a propósito | La descarga no se registra si el sobre está rechazado, anulado o vencido; el estado se relee con el sobre bloqueado | `test/evidence-append-only.test.ts`, «descargas: en un sobre rechazado, anulado o vencido…» |
+| F2-25 | `jobs.ts:762` (`finalizeGaveUp`) | bajo | El mensaje de error de una finalización fallida iba crudo a `envelope_events.data.error`, que no se puede editar y que la organización ve en la actividad del sobre. Un error de Postgres trae el valor duplicado («Key (email)=(…)») | El texto pasa por `scrubPii` (correos y teléfonos enmascarados) antes de guardarse. No enmascara nombres de host ni ARN | `test/finalize-invalid-pdf.test.ts`, «último intento con un error cualquiera…» |
+
+Cambio de comportamiento observable: un `.p12` exportado con más de 300.000 iteraciones se rechaza (F2-23); las
+descargas en un sobre rechazado dejan de figurar en su actividad (F2-24).
+
+#### Encontrado y no corregido
+
+| # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
+|---|---|---|---|---|
+| F2-26 | `jobs.ts:137-140,585` contra `envelopes.ts:460` | medio | **Un sobre que no se puede sellar queda en `finalizing` para siempre.** Cuando el documento no es sellable (`InvalidPdfError`) o la cadena está rota, se registra `envelope.finalize_failed` y el correo al remitente dice «Reintentar no lo resuelve: anulá el sobre y envialo de nuevo». Pero `POST /v1/envelopes/:id/void` sólo acepta `sent` o `awaiting_certificates` y responde 409; tampoco se puede borrar, no vence, y la web sólo muestra «Anular» en `sent`. Como no llega a un estado final, la retención nunca purga sus originales, adjuntos ni fotos de identidad. Comprobado leyendo `envelopes.ts:455-460` y el test existente `finalize-invalid-pdf.test.ts` | Permitir anular un sobre que todos firmaron es un cambio de la máquina de estados y de la API, con avisos a los firmantes: decisión D-12 |
+| F2-27 | `evidence.ts:149-151` (`DELETE /v1/certificates/:id`) | bajo | Borrar un certificado de la organización le quita el sello de empresa a los sobres ya enviados que lo usaban, sin dejar un evento en la evidencia de esos sobres: se completan sin el sello que se había elegido y la línea de tiempo no dice por qué | Sumar un evento por sobre afectado cambia qué queda en la evidencia; va con D-12 |
+| F2-28 | `attachments.ts:117-128` | bajo | Quitar un adjunto no deja evento: la línea de tiempo dice que el firmante subió un archivo con hash X, nada dice que lo quitó, y el PDF final no lo trae | Es un tipo de evento nuevo (con su texto en la línea de tiempo y el certificado); va con D-12 |
+| F2-29 | `jobs.ts:743-747`, `certsign.ts:301-304,821-825` | bajo | Si el `COMMIT` falla del lado del cliente después de que Postgres confirmó (conexión cortada), el `catch` borra el archivo recién subido aunque la fila ya lo referencia: un sobre `completed` con el PDF sellado inexistente. `file-cleanup.ts:21-23` documenta que esa misma clase de error ya se corrigió ahí | No se puede reproducir sobre PGlite sin envolver la transacción a mano. Recomendado: borrar sólo si una consulta nueva confirma que la fila no existe |
+| F2-30 | `certsign.ts:745,768,826`, `jobs.ts:752`, `attachments.ts:29-36,110` | bajo | Archivos que se borran después del commit con el error tragado y sin anotarse para reintentar: si el borrado falla, queda para siempre una copia del documento (o del adjunto, que puede ser la foto de un documento de identidad) invisible para la retención | Recomendado: anotarlos en `certsign_stale_blobs` y `pending_file_deletions`, que existen para eso |
+| F2-31 | `envelopes.ts:173-181`, `envelope-oneshot.ts:346-347` | bajo | `Idempotency-Key`: si algo falla después de confirmar la creación del sobre (la lectura final del detalle), la clave se libera y el reintento crea y envía un segundo sobre, con invitaciones duplicadas | Hace falta inyectar la falla para verlo. Recomendado: guardar el id del sobre en la reserva y liberar la clave sólo si ese sobre no existe |
+| F2-32 | `jobs.ts:137-140` | bajo | Si el worker muere justo después de registrar un `InvalidPdfError`, el reintento agrega un segundo `envelope.finalize_failed` y manda un segundo correo | Recomendado: la misma guarda `unlessReportedSince` que ya usa el barrido |
+| F2-33 | `retention.ts:213-233` | bajo | La pasada de archivos huérfanos corre en cada barrido (cada 30 s) y recorre `files` y `documents` enteras: `documents.file_id`, `template_documents.file_id`, `agreements.file_id` y `negotiations.file_id` no tienen índice | El fix es una migración con índices: decisión D-13 |
+
+#### Sospechas sin confirmar (de los revisores; no las verifiqué)
+
+- Un firmante con un link válido puede inflar la cadena de eventos del sobre: 20 pases de firma por hora desde el
+  celular, cada uno con hasta ~930 KB guardados hasta el barrido, más los eventos de OTP fallido y de descarga. Falta
+  ver cómo se comportan la finalización y el certificado con miles de eventos.
+- El código de emparejamiento del Firmador (`certsign.ts:369-378`) no se compara con el link vigente: si se corrige el
+  contacto o se reemplaza al destinatario con el sobre en `awaiting_certificates`, quien tenía el link anterior
+  conservaría un código válido hasta 10 minutos.
+- `replaceRecipients` (`envelopes.ts:675,713-722`): el `ON CONFLICT (id) DO UPDATE` no exige que el destinatario sea
+  del mismo sobre. Explotarlo requiere adivinar un UUIDv7 ajeno antes de que se inserte.
+- Reemplazar a un firmante embebido (`participants.ts:100-125`) no hereda `embedded`: el reemplazo recibe la invitación
+  por correo. No está claro si es a propósito.
+- `finalizeGaveUp` compara la hora del evento (reloj del proceso) con la del job (reloj de la base): con el worker
+  atrasado, el barrido avisaría de más.
+
+#### Sin hallazgos
+
+Míos: `custody.ts` (cifrado de sobre con contexto por organización y certificado, clave de datos borrada de memoria),
+`verify.ts` (la verificación pública se ata al hash impreso en el PDF, no a la base), `evidence-seal.ts` (OCSP, CRL y
+conectores sólo por el fetch con control de destino), el resto de `evidence.ts`, y los auxiliares. Seguimiento de F2-9:
+`NaN`, `undefined` dentro de un array y las fechas dan el mismo texto en el hash y en lo guardado; el desajuste sólo
+existiría con un `Buffer`, y ninguno de los revisores encontró un llamador que lo pase.
+
+Según los revisores: máquina de estados del sobre, orden de firma, bloqueo del sobre antes de cada evento, acceso
+entre destinatarios, revocación de links, OTP (intento contado antes de comparar), sesión embebida y pase de firma
+del celular; idempotencia de los handlers de la cola, doble finalización, purga sólo en estados finales sin tocar
+evidencia, y en `certsign` la verificación de la firma contra los atributos y el certificado de esa sesión.
+
+QA de este bloque (28-Nov-2026): `qa.sh --e2e` verde en 1.067 s, con 1.405 tests de la API (5 nuevos).
+
 ---
 
 ## 3. Requiere decisión
@@ -413,3 +478,5 @@ Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
 | D-9 | **Qué cubre el hash de la evidencia (F2-5).** Sumar `actor_label` (y el id del sobre) al hash de cada evento, con una versión nueva de la fórmula para los eventos futuros | Cambia el formato de la evidencia legal y el verificador tiene que entender las dos versiones; los eventos existentes no se pueden reescribir |
 | D-10 | **Revocaciones de OAuth contra emisiones simultáneas (F2-16).** Un candado compartido que tomen los canjes y bloqueen las revocaciones, y el PATCH de scopes dentro de una transacción | No se puede probar sobre PGlite: hace falta un test contra un Postgres real, que hoy la suite no tiene. Tocar siete puntos de revocación sin ese test es arriesgado |
 | D-11 | **Abandonar la verificación de identidad consume un intento (F2-17, F2-18).** Tratar `expired` y `abandoned` del proveedor como vencimiento sin intento | Cambia qué eventos quedan en la evidencia y cuándo se bloquea a un firmante: es una regla de producto |
+| D-12 | **Sobres trabados en `finalizing` y eventos que faltan (F2-26, F2-27, F2-28).** Permitir anular un sobre cuya finalización falló sin arreglo posible (y mostrarlo en la web), y registrar en la evidencia que se quitó el sello de empresa o un adjunto | Cambia la máquina de estados del sobre, la API pública y qué eventos tiene la evidencia; anular un sobre que todos firmaron avisa a los firmantes |
+| D-13 | **Índices para la pasada de archivos huérfanos (F2-33).** Una migración con índices en `documents(file_id)` y las otras tres columnas, o correr la pasada una vez por hora | Es un cambio de esquema |

@@ -296,3 +296,70 @@ describe("helpers de texto", () => {
     expect(maskDestination("123456")).toBe("***");
   });
 });
+
+describe("isEmailShaped", () => {
+  /** La expresión anterior: mismo resultado para todo texto de hasta 320 caracteres. */
+  const OLD = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  it("casos de borde, igual que la expresión anterior", async () => {
+    const u = await withKey();
+    for (const s of [
+      "",
+      "@",
+      "a",
+      "a@",
+      "@b.co",
+      "a@b",
+      "a@b.",
+      "a@.b",
+      "a@b.c",
+      "a@bb.c",
+      "a@b..c",
+      "a@b.c.",
+      "a@.b.c",
+      "a@b.c@d.e",
+      "a@@b.c",
+      "a b@c.d",
+      "a@b .c",
+      "a@b.c ",
+      " a@b.c",
+      "a\t@b.c",
+      "a\n@b.c",
+      "a @b.c",
+      "a@b.c ",
+      "ñ@dominio.co",
+      "ana.perez+x@sub.example.com",
+    ]) {
+      expect(u.isEmailShaped(s), JSON.stringify(s)).toBe(OLD.test(s));
+    }
+  });
+
+  it("5.000 textos al azar", async () => {
+    const u = await withKey();
+    let seed = 20261128;
+    const next = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const alphabet = ["a", "b", ".", ".", "@", "@", " ", "-", "c"];
+    for (let i = 0; i < 5000; i++) {
+      let s = "";
+      const len = Math.floor(next() * 12);
+      for (let j = 0; j < len; j++) s += alphabet[Math.floor(next() * alphabet.length)];
+      expect(u.isEmailShaped(s), JSON.stringify(s)).toBe(OLD.test(s));
+    }
+  });
+
+  it("tope de 320 caracteres y costo lineal con el texto que hacía cuadrática a la expresión", async () => {
+    const u = await withKey();
+    const at320 = "a".repeat(310) + "@b.example";
+    expect(at320).toHaveLength(320);
+    expect(u.isEmailShaped(at320)).toBe(true);
+    expect(u.isEmailShaped("a" + at320)).toBe(false);
+    const t0 = performance.now();
+    expect(u.isEmailShaped("a@" + ".".repeat(1_000_000) + "@")).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(500);
+  });
+});

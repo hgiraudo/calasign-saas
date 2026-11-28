@@ -9,7 +9,7 @@ import { config } from "../../config";
 import type { Db } from "../../infra/db";
 import { AppError, badRequest, forbidden } from "../../lib/errors";
 import { redactUrl } from "../../lib/redact";
-import { decrypt, encrypt, randomToken, sha256Hex, uuidv7 } from "../../lib/util";
+import { decrypt, encrypt, isEmailShaped, randomToken, sha256Hex, uuidv7 } from "../../lib/util";
 import { auditFromRequest, changedValues, recordAudit } from "../audit";
 import { authenticate, clientInfo, setSessionCookie, type AuthContext, type Services } from "../context";
 import { syncSsoDomains } from "../data/sso-domains";
@@ -422,8 +422,6 @@ export async function scimBlocksJit(db: Db, tenantId: string, userId: string): P
 
 // ───────────────────────────── Rutas ─────────────────────────────
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 export function safeRedirectPath(p: unknown): string {
   const s = typeof p === "string" ? p : "";
   // Sin espacios, controles ni barras invertidas: el navegador quita tabs/saltos y trata "\" como "/", así que
@@ -461,7 +459,7 @@ export async function ssoRoutes(app: FastifyInstance, s: Services) {
   ) {
     const { ip, userAgent } = clientInfo(req);
     email = email.trim().toLowerCase();
-    if (!EMAIL_RE.test(email)) throw new AppError(400, "sso_no_email", "El proveedor de identidad no envió un correo válido");
+    if (!isEmailShaped(email)) throw new AppError(400, "sso_no_email", "El proveedor de identidad no envió un correo válido");
     const domainRows = await s.db.query<{ domain: string; verified_at: string | null }>(
       `SELECT domain, verified_at FROM sso_domains WHERE tenant_id = $1`,
       [tenantId],
@@ -807,7 +805,7 @@ export async function ssoRoutes(app: FastifyInstance, s: Services) {
           url.searchParams.set("nonce", nonce);
           url.searchParams.set("code_challenge", createHash("sha256").update(verifier).digest("base64url"));
           url.searchParams.set("code_challenge_method", "S256");
-          if (req.query.login_hint && EMAIL_RE.test(req.query.login_hint)) url.searchParams.set("login_hint", req.query.login_hint);
+          if (req.query.login_hint && isEmailShaped(req.query.login_hint)) url.searchParams.set("login_hint", req.query.login_hint);
           return reply.redirect(url.toString(), 302);
         }
         await s.db.query(

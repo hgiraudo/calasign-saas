@@ -27,7 +27,7 @@ import { appendEvent, type Actor } from "../../infra/evidence";
 import { enqueue } from "../../infra/queue";
 import { AppError, assertNotStale, badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { idempotent } from "../envelopes";
-import { BUMP_UPDATED_AT, decrypt, encrypt, hmacSign, iso, queryList, randomToken, sha256Hex, uuidv7 } from "../../lib/util";
+import { BUMP_UPDATED_AT, decrypt, encrypt, hmacSign, isEmailShaped, iso, queryList, randomToken, sha256Hex, uuidv7 } from "../../lib/util";
 import { rateLimitIpKey } from "../../lib/ip";
 import { hasPerm, requirePerm } from "../access";
 import { auditFromRequest } from "../audit";
@@ -729,7 +729,7 @@ async function executeStep(d: Deps, run: any, step: WorkflowStep, index: number)
       const recipients = step.config.recipients.map((r) => {
         const email = interpolate(r.email, data, locale).trim().toLowerCase() || null;
         let phone = interpolate(r.phone, data, locale).replace(/[^\d+]/g, "") || null;
-        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new StepFailure(`Correo inválido para ${r.role}: ${email}`);
+        if (email && !isEmailShaped(email)) throw new StepFailure(`Correo inválido para ${r.role}: ${email}`);
         const channels = r.channels ?? (email ? ["email" as const] : ["whatsapp" as const]);
         // El mismo formato que la API de generación (GenerateRecipientInput): +código de país y número, sin espacios.
         // Solo se exige si el teléfono se usa (canal WhatsApp); si no, un teléfono mal cargado se descarta en vez de
@@ -1701,7 +1701,7 @@ export async function workflowRoutes(app: FastifyInstance, s: Services) {
           if (f.required) errors.push({ path: f.key, message: `${f.label}: obligatorio` });
           continue;
         }
-        if (f.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) errors.push({ path: f.key, message: `${f.label}: correo inválido` });
+        if (f.type === "email" && !isEmailShaped(raw)) errors.push({ path: f.key, message: `${f.label}: correo inválido` });
         else if (f.type === "number" && toNumberOrNull(raw, locale) === null) errors.push({ path: f.key, message: `${f.label}: número inválido` });
         else if (f.type === "date" && !toIsoDate(raw, locale)) errors.push({ path: f.key, message: `${f.label}: fecha inválida` });
         else if (f.type === "select" && !(f.options ?? []).includes(raw)) errors.push({ path: f.key, message: `${f.label}: opción inválida` });

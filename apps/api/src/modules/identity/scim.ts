@@ -10,7 +10,7 @@ import { z } from "zod";
 import { config } from "../../config";
 import type { Db } from "../../infra/db";
 import { AppError, notFound } from "../../lib/errors";
-import { bearerToken, iso, randomToken, sha256Hex, uuidv7 } from "../../lib/util";
+import { bearerToken, isEmailShaped, iso, randomToken, sha256Hex, uuidv7 } from "../../lib/util";
 import { auditFromRequest, recordAudit } from "../audit";
 import { hasPerm } from "../access";
 import { authenticate, clientInfo, type AuthContext, type Services } from "../context";
@@ -215,7 +215,8 @@ async function setActive(db: Db, tenantId: string, userId: string, active: boole
  * organización la cuenta de un usuario de otra, y después abrir sesiones como esa persona con un IdP propio.
  */
 async function assertVerifiedDomain(db: Db, tenantId: string, email: string) {
-  const domain = email.split("@")[1]?.toLowerCase() ?? "";
+  // Después de la última "@": con dos, split("@")[1] miraba el segmento del medio (x@verificado.com@otro.com).
+  const domain = email.slice(email.lastIndexOf("@") + 1).toLowerCase();
   const ok = await db.one(`SELECT 1 FROM sso_domains WHERE tenant_id = $1 AND domain = $2 AND verified_at IS NOT NULL`, [tenantId, domain]);
   if (!ok) {
     throw new ScimError(
@@ -276,6 +277,8 @@ async function applyUserAttrs(db: Db, tenantId: string, userId: string, attrs: R
     const email = attrs.userName.trim().toLowerCase();
     const cur = await db.one<any>(`SELECT email FROM users WHERE id = $1`, [userId]);
     if (cur && cur.email.toLowerCase() !== email) {
+      // PATCH y PUT no pasan por la validación del alta: sin esto quedaba cualquier texto como correo de la cuenta.
+      if (!isEmailShaped(email)) throw new ScimError(400, "userName (correo) inválido", "invalidValue");
       // El correo es global: solo se cambia si el usuario no pertenece a otras organizaciones.
       if (otherOrgs > 0) throw new ScimError(400, "No se puede cambiar el correo de un usuario que pertenece a otras organizaciones", "mutability");
       // Cambiar el correo de acceso de un propietario equivaldría a tomar su cuenta.
@@ -656,7 +659,7 @@ export async function scimRoutes(app: FastifyInstance, s: Services) {
       const { tenantId } = T(req);
       const input = ScimUserInput.parse(req.body);
       const email = emailOf(input);
-      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ScimError(400, "userName (correo) es obligatorio", "invalidValue");
+      if (!email || !isEmailShaped(email)) throw new ScimError(400, "userName (correo) es obligatorio", "invalidValue");
       const active = input.active === undefined ? true : asBool(input.active);
       await assertVerifiedDomain(s.db, tenantId, email);
       const { userId, joined } = await s.db.tx(async (t) => {
@@ -780,6 +783,13 @@ export async function scimRoutes(app: FastifyInstance, s: Services) {
       toScimGroup(s.db, await findGroup(s.db, T(req).tenantId, req.params.id)),
     );
 
+    /** Nombre de grupo de un PATCH, con la misma regla que POST y PUT (antes String(valor): "null", "[object Object]", vacío). */
+    const groupName = (v: unknown): string => {
+      const r = z.string().trim().min(1).max(200).safeParse(v);
+      if (!r.success) throw new ScimError(400, "displayName inválido", "invalidValue");
+      return r.data;
+    };
+
     const GroupInput = z
       .object({
         displayName: z.string().trim().min(1).max(200),
@@ -843,7 +853,7 @@ export async function scimRoutes(app: FastifyInstance, s: Services) {
               await addGroupMembers(t, tenantId, g.id, memberIds(op.value));
             }
           } else if (/^displayName$/i.test(path) && kind !== "remove") {
-            await t.query(`UPDATE groups SET name = $2 WHERE id = $1`, [g.id, String(op.value)]);
+            await t.query(`UPDATE groups SET name = $2 WHERE id = $1`, [g.id, groupName(op.value)]);
           } else if (/^externalId$/i.test(path)) {
             await t.query(
               `INSERT INTO scim_groups (group_id, tenant_id, external_id) VALUES ($1,$2,$3) ON CONFLICT (group_id) DO UPDATE SET external_id = EXCLUDED.external_id`,
@@ -851,7 +861,7 @@ export async function scimRoutes(app: FastifyInstance, s: Services) {
             );
           } else if (!path && op.value && typeof op.value === "object") {
             const v = op.value as any;
-            if (v.displayName) await t.query(`UPDATE groups SET name = $2 WHERE id = $1`, [g.id, String(v.displayName)]);
+            if (v.displayName !== undefined) await t.query(`UPDATE groups SET name = $2 WHERE id = $1`, [g.id, groupName(v.displayName)]);
             if (v.members) {
               if (kind === "replace") await t.query(`DELETE FROM group_members WHERE group_id = $1`, [g.id]);
               await addGroupMembers(t, tenantId, g.id, memberIds(v.members));

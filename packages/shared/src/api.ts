@@ -550,3 +550,19 @@ export interface DevMailboxItem {
   link: string | null;
   createdAt: string;
 }
+
+/** Largo máximo de un correo (RFC 5321: 64 de la parte local + "@" + 255 del dominio). */
+export const MAX_EMAIL_LENGTH = 320;
+
+/**
+ * ¿El texto tiene forma de correo? Lo mismo que /^[^\s@]+@[^\s@]+\.[^\s@]+$/ (sin espacios, una sola "@" con algo antes,
+ * y un punto en el dominio que no sea ni su primer ni su último carácter), con tope de largo y en tiempo lineal: esa
+ * expresión es cuadrática ("a@" + miles de puntos + "@" tardaba segundos) y se usaba sobre valores sin tope que manda
+ * un IdP (SSO, SCIM), un CLM o cualquiera (login_hint). La usan la API, la web y los conectores: una sola definición.
+ */
+export function isEmailShaped(s: string): boolean {
+  if (s.length > MAX_EMAIL_LENGTH) return false;
+  const at = s.indexOf("@");
+  if (at <= 0 || at !== s.lastIndexOf("@") || /\s/.test(s)) return false;
+  return s.lastIndexOf(".", s.length - 2) >= at + 2;
+}

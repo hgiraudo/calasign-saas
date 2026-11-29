@@ -189,21 +189,9 @@ export function slugify(s: string): string {
   );
 }
 
-/** Largo máximo de un correo (RFC 5321: 64 de parte local + @ + 255 de dominio). */
-const MAX_EMAIL_LENGTH = 320;
-
-/**
- * ¿El texto tiene forma de correo? Lo mismo que /^[^\s@]+@[^\s@]+\.[^\s@]+$/ (sin espacios, una sola "@" con algo antes,
- * y un punto en el dominio que no sea ni su primer ni su último carácter), con tope de largo y en tiempo lineal: esa
- * expresión es cuadrática ("a@" + miles de puntos + "@" tardaba segundos) y se usaba sobre valores sin tope que manda
- * un IdP (SSO, SCIM) o cualquiera (login_hint).
- */
-export function isEmailShaped(s: string): boolean {
-  if (s.length > MAX_EMAIL_LENGTH) return false;
-  const at = s.indexOf("@");
-  if (at <= 0 || at !== s.lastIndexOf("@") || /\s/.test(s)) return false;
-  return s.lastIndexOf(".", s.length - 2) >= at + 2;
-}
+// isEmailShaped vive en @calasign/shared (la usan también la web y los conectores); se reexporta para quienes ya la
+// importan de acá.
+export { isEmailShaped } from "@calasign/shared";
 
 export function maskDestination(d: string): string {
   if (d.includes("@")) {

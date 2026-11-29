@@ -6,7 +6,7 @@ import { AiFieldDetect, AiReviewPanel } from "../components/AiPanels";
 import { useExpText } from "../lib/i18n-experience";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import type { Channel, Document, Envelope, EnvelopeDetail, Locale, RecipientRole } from "@calasign/shared";
-import { CHANNELS, ID_DOCUMENT_TYPES, LOCALES, PREFILLABLE_FIELD_TYPES } from "@calasign/shared";
+import { CHANNELS, ID_DOCUMENT_TYPES, isEmailShaped, LOCALES, PREFILLABLE_FIELD_TYPES } from "@calasign/shared";
 import { HttpError, api, errorText, fieldErrorIndex, isVersionChanged, uuid, type VersionedSave } from "../lib/api";
 import { LOCALE_LABELS, allowNextNavigation, expiryFromDateInput, localDateInput, useI18n, useUnsavedWarning, confirmAction } from "../lib/i18n";
 import { forgetPdf } from "../lib/pdf";
@@ -74,14 +74,12 @@ function toDraftRecipients(d: EnvelopeDetail): DraftRecipient[] {
   }));
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 /** Lo que la API rechazaría de un destinatario (los refine de RecipientInput), como clave de texto; null si está bien. */
 function recipientProblem(r: DraftRecipient): Parameters<ReturnType<typeof useSignerText>>[0] | null {
   const email = r.email.trim();
   const phone = r.phone.trim();
   if (!r.name.trim()) return "edit.nameRequired";
-  if (email && !EMAIL_RE.test(email)) return "edit.emailInvalid";
+  if (email && !isEmailShaped(email)) return "edit.emailInvalid";
   // Teléfono como lo exige la API (E.164): con un aviso propio, no el "phone inválido" de la validación.
   if (phone && !PHONE_RE.test(phone)) return "delegate.phoneInvalid";
   // Embebido o en persona: no recibe avisos, no necesita contacto.

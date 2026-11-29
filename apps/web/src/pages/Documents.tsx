@@ -5,6 +5,7 @@ import {
   analyzeTemplate,
   renderTemplate,
   roleKey,
+  isEmailShaped,
   TemplateSyntaxError,
   type Clause,
   type ClauseUsage,
@@ -805,7 +806,7 @@ export function DocumentTemplateEditPage() {
 function parseContact(raw: string): { email: string | null; phone: string | null } | null {
   const c = raw.trim();
   if (!c) return null;
-  if (c.includes("@")) return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c) ? { email: c.toLowerCase(), phone: null } : null;
+  if (c.includes("@")) return isEmailShaped(c) ? { email: c.toLowerCase(), phone: null } : null;
   const phone = c.replace(/[\s().-]/g, "");
   return /^\+[1-9]\d{6,14}$/.test(phone) ? { email: null, phone } : null;
 }

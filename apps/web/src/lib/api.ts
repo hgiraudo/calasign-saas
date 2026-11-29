@@ -176,6 +176,12 @@ export function readBody<T>(read: Promise<T>): Promise<T> {
  */
 function assertSafePath(path: string) {
   const p = path.split(/[?#]/)[0];
+  // El parser de URL quita TAB, LF y CR antes de resolver la ruta: ".\t." pasaba el control de abajo y después era
+  // "..". Ningún id, token ni slug lleva caracteres de control ni espacios.
+  for (let i = 0; i < p.length; i++) {
+    const c = p.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f) throw new HttpError(400, "invalid_path", "Enlace inválido");
+  }
   // El parser de URL también trata %2e como punto en estos segmentos.
   if (
     p.split("/").some((raw) => {

@@ -1,14 +1,13 @@
 // Acciones del detalle del sobre: firma en persona, corrección en vuelo y reenvío de copias.
 import { useMemo, useState } from "react";
 import type { CorrectEnvelopeInput, EnvelopeDetail, InPersonSessionResponse, Recipient, RecipientContactPatch } from "@calasign/shared";
+import { isEmailShaped } from "@calasign/shared";
 import { api, errorText, uuid } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { useExpText } from "../lib/i18n-experience";
 import { useSignerText } from "../lib/i18n-signer";
 import { ErrorBox, Modal, OrderInput } from "./ui";
 import { PHONE_RE } from "./SignerExtras";
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Abre la ceremonia de firma en persona en este mismo navegador (el dispositivo del anfitrión). */
 export function InPersonButton({ envelopeId, recipient, onError }: { envelopeId: string; recipient: Recipient; onError: (e: string) => void }) {
@@ -148,7 +147,7 @@ export function CorrectionModal({ detail, onClose, onDone }: { detail: EnvelopeD
     for (const r of rows) {
       const problem = r.nameEmpty
         ? sx("edit.nameRequired")
-        : r.email && !EMAIL_RE.test(r.email)
+        : r.email && !isEmailShaped(r.email)
           ? sx("edit.emailInvalid")
           : r.phone && !PHONE_RE.test(r.phone)
             ? sx("delegate.phoneInvalid")

@@ -253,7 +253,7 @@ function validate() {
   const signers = readSigners();
   if (!signers.length) throw new Error(t("errNoSigners"));
   for (const s of signers) {
-    if (!s.name || !EMAIL_RE.test(s.email)) throw new Error(s.name ? t("errEmail", { name: s.name }) : t("errNoSigners"));
+    if (!s.name || s.email.length > 320 || !EMAIL_RE.test(s.email)) throw new Error(s.name ? t("errEmail", { name: s.name }) : t("errNoSigners"));
     if (placement() === "anchor" && !s.anchor) throw new Error(t("errAnchor", { name: s.name }));
   }
   const subject = $("subject").value.trim();

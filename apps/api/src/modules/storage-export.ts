@@ -23,7 +23,7 @@ import { decrypt, encrypt, iso, randomToken, sha256Hex, uuidv7 } from "../lib/ut
 import { hasPerm } from "./access";
 import { auditFromRequest, changedValues } from "./audit";
 import { authenticate, type Services } from "./context";
-import { assertPublicDestination, safeHttpAgent, safeHttpsAgent } from "./webhooks";
+import { assertPublicDestination, destinationErrorText, safeHttpAgent, safeHttpsAgent } from "./webhooks";
 import { evidenceCertificate, legacySafeBaseName, safeBaseName } from "./connectors/evidence-file";
 import { alertTenantAdmins, type AlertLocale } from "./admin-alerts";
 import { tenantBaseUrl } from "./custom-domains";
@@ -1244,7 +1244,7 @@ async function runExport(db: Db, blobs: BlobStore, p: { connectionId: string; en
     await db.query(`UPDATE storage_exports SET status = 'succeeded', remote_ref = $2, error = NULL, updated_at = now() WHERE id = $1`, [ex.id, ref]);
     await db.query(`UPDATE storage_connections SET last_success_at = now(), last_error = NULL WHERE id = $1`, [c.id]);
   } catch (err) {
-    const msg = String((err as Error).message ?? err).slice(0, 500);
+    const msg = destinationErrorText(err).slice(0, 500);
     await db.query(`UPDATE storage_exports SET status = 'failed', error = $2, updated_at = now() WHERE id = $1`, [ex.id, msg]);
     await db.query(`UPDATE storage_connections SET last_error = $2 WHERE id = $1`, [c.id, msg]);
     throw err; // reintento con backoff de la cola
@@ -1465,7 +1465,7 @@ export async function storageRoutes(app: FastifyInstance, s: Services) {
     try {
       await uploadTo("s3", credsEnc, cfg, "calasign-connection-test.pdf", Buffer.from("%PDF-1.4\n% CalaSign: prueba de conexión\n"));
     } catch (err) {
-      throw badRequest("storage_test_failed", `No se pudo escribir en el bucket: ${String((err as Error).message ?? err).slice(0, 300)}`);
+      throw badRequest("storage_test_failed", `No se pudo escribir en el bucket: ${destinationErrorText(err).slice(0, 300)}`);
     }
     const id = uuidv7();
     await insertConnection(
@@ -1704,7 +1704,7 @@ export async function storageRoutes(app: FastifyInstance, s: Services) {
         await s.db.query(`UPDATE storage_connections SET last_success_at = now(), last_error = NULL WHERE id = $1`, [r.id]);
         return { ok: true, ref: res.ref, error: null };
       } catch (err) {
-        const msg = String((err as Error).message ?? err).slice(0, 300);
+        const msg = destinationErrorText(err).slice(0, 300);
         await s.db.query(`UPDATE storage_connections SET last_error = $2 WHERE id = $1`, [r.id, msg]);
         return { ok: false, ref: null, error: msg };
       }

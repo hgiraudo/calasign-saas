@@ -748,7 +748,8 @@ export async function mcpRoutes(app: FastifyInstance, s: Services) {
             oauthTokenId: c.oauthTokenId,
           },
           ip: c.ip ?? null,
-        }).catch(() => {});
+          // El link ya está creado: si la auditoría falla, que quede en el log (antes se tragaba en silencio).
+        }).catch((err) => req.log.error({ err }, "no se pudo registrar la auditoría del link de descarga"));
         return { url: `${config.appUrl}/v1/downloads/${token}`, expiresAt: expiresAt.toISOString(), maxDownloads: DOWNLOAD_MAX, sha256: link.sha256 };
       }),
     );

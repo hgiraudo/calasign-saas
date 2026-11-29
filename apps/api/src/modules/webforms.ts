@@ -462,7 +462,7 @@ export async function webFormRoutes(app: FastifyInstance, s: Services) {
     await s.db.query(
       `UPDATE web_forms SET name = $2, description = $3, signer_role_id = $4, fixed_recipients = $5, prefill = $6, active = $7,
          max_uses = $8, expires_at = $9, require_otp = $10, embeddable = $11, collect_phone = $12, lock_prefill = $13, updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1 AND tenant_id = $14`,
       [
         cur.id,
         input.name ?? cur.name,
@@ -477,6 +477,7 @@ export async function webFormRoutes(app: FastifyInstance, s: Services) {
         input.embeddable ?? cur.embeddable,
         input.collectPhone ?? cur.collect_phone,
         input.lockPrefill ?? cur.lock_prefill,
+        a.tenantId,
       ],
     );
     const r = await load(a.tenantId, cur.id);

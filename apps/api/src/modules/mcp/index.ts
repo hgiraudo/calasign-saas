@@ -1023,11 +1023,22 @@ export async function mcpRoutes(app: FastifyInstance, s: Services) {
 
   // bodyLimit: create_envelope puede traer el PDF en base64 (tope PDF_MAX_BYTES, ~4/3 en base64).
   // rateLimitByCredential: /mcp autentica por su cuenta (resolveCaller), con una credencial válida, el límite propio cuenta por su organización.
+  // La credencial se resuelve en preParsing (después del límite de pedidos, que corre en onRequest), antes de leer el cuerpo: con el tope de cuerpo de esta ruta (≈14,7 MB, el
+  // general es 2 MB), un pedido sin credencial hacía leer y parsear todo eso antes del 401.
+  const callers = new WeakMap<FastifyRequest, Caller>();
   app.post(
     "/mcp",
-    { bodyLimit: PDF_MAX_BASE64 + 1024 * 1024, config: { rateLimit: { max: 300, timeWindow: "1 minute" }, rateLimitByCredential: true } },
+    {
+      bodyLimit: PDF_MAX_BASE64 + 1024 * 1024,
+      config: { rateLimit: { max: 300, timeWindow: "1 minute" }, rateLimitByCredential: true },
+      preParsing: async (req, reply) => {
+        const c = await resolveCaller(req);
+        if (!c) return unauthorizedReply(reply, "Hace falta un access token OAuth o una API key válidos");
+        callers.set(req, c);
+      },
+    },
     async (req, reply) => {
-      const caller = await resolveCaller(req);
+      const caller = callers.get(req);
       if (!caller) return unauthorizedReply(reply, "Hace falta un access token OAuth o una API key válidos");
       const { plan } = await tenantPlan(s.db, caller.tenantId);
       if (!plan.features.includes("api")) {

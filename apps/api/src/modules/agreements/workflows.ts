@@ -40,7 +40,7 @@ import { turnstileHostOk } from "../custom-domains";
 import { enqueueWorkflowApprovalNotice } from "./notices";
 import { ownerCanStillCreate } from "../owner-check";
 import { tenantBaseUrl } from "../custom-domains";
-import { assertPublicDestination, safeRequest, signPayload } from "../webhooks";
+import { assertPublicDestination, destinationErrorText, safeRequest, signPayload } from "../webhooks";
 import { getPath, interpolate, interpolateValue, refreshSearchVector, setPath, toIsoDate, toNumberOrNull, type Deps } from "./common";
 import { channelHasAddress } from "./documents";
 import { agreementMetaFromMapping, createEnvelopeFromPdf, insertFileRow, renderDocument, storeGeneratedPdf } from "./documents";
@@ -862,7 +862,7 @@ async function executeStep(d: Deps, run: any, step: WorkflowStep, index: number)
     case "http_request": {
       const url = checkOutboundUrl(step.config.url);
       await assertPublicDestination(url).catch((e) => {
-        throw new StepFailure(String(e instanceof Error ? e.message : e));
+        throw new StepFailure(destinationErrorText(e));
       });
       const body = step.config.bodyTemplate
         ? renderJsonTemplate(step.config.bodyTemplate, { ...data, run: { id: run.id, workflowId: run.workflow_id }, envelopes: ctx.envelopes ?? {} })
@@ -890,7 +890,7 @@ async function executeStep(d: Deps, run: any, step: WorkflowStep, index: number)
         // safeRequest valida el destino en la misma resolución DNS que usa la conexión y no sigue redirecciones.
         res = await safeRequest(url, { method: step.config.method ?? "POST", headers, body, timeoutMs: 15_000, maxBytes: 1024 * 1024 });
       } catch (e) {
-        throw new Error(`No se pudo conectar: ${e instanceof Error ? e.message : String(e)}`);
+        throw new Error(`No se pudo conectar: ${destinationErrorText(e)}`);
       }
       const text = res.body.toString("utf8").slice(0, 65_536);
       if (res.status < 200 || res.status >= 300) throw new Error(`El servicio respondió HTTP ${res.status}: ${text.slice(0, 200)}`);

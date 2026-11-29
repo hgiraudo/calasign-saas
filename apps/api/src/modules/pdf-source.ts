@@ -1,7 +1,7 @@
 // Origen de un PDF que llega dentro de un pedido JSON: base64 o una URL pública (con protección SSRF).
 // Lo usan POST /v1/envelopes (sobre completo en una llamada) y la herramienta create_envelope del MCP.
 import { config } from "../config";
-import { safeRequest } from "./webhooks";
+import { destinationErrorText, safeRequest } from "./webhooks";
 
 export class PdfSourceError extends Error {
   constructor(
@@ -50,7 +50,7 @@ export async function fetchPdf(url: string, maxBytes = config.maxUploadBytes, ti
     r = await safeRequest(url, { method: "GET", headers: { accept: "application/pdf" }, timeoutMs, maxBytes });
   } catch (e) {
     if (/demasiado grande/.test(String((e as Error).message))) throw new PdfSourceError("file_too_large", `el PDF supera ${mb(maxBytes)}`);
-    throw new PdfSourceError("download_failed", `no se pudo descargar (${(e as Error).message})`);
+    throw new PdfSourceError("download_failed", `no se pudo descargar (${destinationErrorText(e)})`);
   }
   if (r.status >= 300 && r.status < 400) throw new PdfSourceError("download_failed", "la URL redirige: pasá la URL final del PDF");
   if (r.status !== 200) throw new PdfSourceError("download_failed", `la URL respondió HTTP ${r.status}`);

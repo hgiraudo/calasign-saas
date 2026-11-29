@@ -594,7 +594,7 @@ const OPS: Op[] = [
       "Mensaje, vencimiento, datos de contacto (link nuevo y el anterior revocado), altas y bajas de destinatarios y campos solo para quien no abrió el sobre. Quien ya firmó es inmutable. El sobre corregido sigue limitado a 50 destinatarios y 500 campos (si no, 422 envelope_incomplete).",
     body: CorrectEnvelopeBody,
     response: EnvelopeDetailSchema,
-    errors: ["channel_disabled", "invalid_contact", "recipient_immutable", "envelope_incomplete"],
+    errors: ["channel_disabled", "invalid_contact", "recipient_immutable", "envelope_incomplete", "corrections_daily_limit"],
   },
   {
     method: "post",
@@ -614,8 +614,10 @@ const OPS: Op[] = [
     operationId: "resendEnvelopeCopy",
     tag: "Sobres",
     summary: "Reenviar el documento final a un participante",
+    description:
+      "Como mucho un reenvío cada 10 minutos por destinatario (si no, 429 copy_resent_recently) y 5 en 24 horas (el mismo tope que los recordatorios manuales; si no, 429 copy_resend_daily_limit). Ninguno de los dos trae Retry-After.",
     response: z.object({ queued: z.literal(true), recipientId: z.string().uuid() }),
-    errors: ["not_completed"],
+    errors: ["not_completed", "copy_resent_recently", "copy_resend_daily_limit"],
   },
 
   // Plantillas

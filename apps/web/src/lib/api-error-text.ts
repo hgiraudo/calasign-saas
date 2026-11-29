@@ -227,6 +227,23 @@ export const MORE_CODE_TEXT: Record<string, { "pt-BR": string; en: string }> = {
     "pt-BR": "O valor ou a moeda do pagamento não coincidem com a cobrança.",
     en: "The payment amount or currency doesn't match the charge.",
   },
+  too_many_email_domains: {
+    "pt-BR": "A organização já tem o máximo de domínios de e-mail: remova um que não esteja em uso.",
+    en: "The organization already has the maximum number of email domains: remove one you don't use.",
+  },
+  too_many_brands: { "pt-BR": "A organização já tem o máximo de submarcas.", en: "The organization already has the maximum number of sub-brands." },
+  corrections_daily_limit: {
+    "pt-BR": "O envelope já foi corrigido todas as vezes permitidas nas últimas 24 horas: tente amanhã.",
+    en: "The envelope was already corrected as many times as allowed in the last 24 hours: try tomorrow.",
+  },
+  copy_resent_recently: {
+    "pt-BR": "A cópia foi reenviada há poucos minutos: aguarde um pouco antes de enviar de novo.",
+    en: "The copy was resent a few minutes ago: wait a bit before sending it again.",
+  },
+  copy_resend_daily_limit: {
+    "pt-BR": "A cópia já foi reenviada todas as vezes permitidas nas últimas 24 horas: tente amanhã.",
+    en: "The copy was already resent as many times as allowed in the last 24 hours: try tomorrow.",
+  },
   payment_not_available: { "pt-BR": "O envelope não aceita pagamentos agora.", en: "The envelope doesn't accept payments right now." },
   payment_processing: {
     "pt-BR": "O pagamento está sendo processado; em instantes ficará confirmado.",

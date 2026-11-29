@@ -315,7 +315,7 @@ export const ERRORS: Record<string, Err> = {
   document_fetch_failed: {
     status: 400,
     code: "document_fetch_failed",
-    message: "documents[0]: no se pudo descargar (destino no permitido: intranet.local resuelve a una dirección interna)",
+    message: "documents[0]: no se pudo descargar (no se pudo resolver el destino, o no es una dirección pública)",
     summary: "No se pudo descargar el PDF de `url` (no https, redirige, responde con error o apunta a una red interna)",
   },
   file_part_missing: {
@@ -1145,6 +1145,24 @@ export const ERRORS: Record<string, Err> = {
     code: "ai_budget_exceeded",
     message: "Se agotó el presupuesto mensual de IA de la organización",
     summary: "Presupuesto mensual de tokens de IA agotado (el efectivo es min(presupuesto de la organización, tope del plan)). Sin Retry-After.",
+  },
+  copy_resent_recently: {
+    status: 429,
+    code: "copy_resent_recently",
+    message: "Ya se le reenvió la copia hace unos minutos: esperá un poco antes de mandarla otra vez",
+    summary: "Un reenvío de la copia final cada 10 minutos por destinatario. Sin Retry-After: no reintentar en un loop.",
+  },
+  copy_resend_daily_limit: {
+    status: 429,
+    code: "copy_resend_daily_limit",
+    message: "Ya se le reenvió la copia 5 veces en las últimas 24 horas: probá mañana",
+    summary: "Tope de reenvíos de la copia final por destinatario en 24 horas (el de los recordatorios manuales, 5 por defecto). Sin Retry-After.",
+  },
+  corrections_daily_limit: {
+    status: 429,
+    code: "corrections_daily_limit",
+    message: "El sobre ya se corrigió 20 veces en las últimas 24 horas: probá mañana",
+    summary: "Tope de correcciones por sobre en 24 horas (cada una puede reenviar invitaciones). Sin Retry-After.",
   },
   reminded_recently: {
     status: 429,

@@ -198,13 +198,14 @@ export async function signatureHandoffRoutes(app: FastifyInstance, s: Services) 
         [h.id],
       );
       if (!live?.ok) throw handoffExpired();
-      const c = await t.one<{ last: string | null; h: number; d: number; dh: number; dd: number; g: number }>(
+      const c = await t.one<{ last: string | null; h: number; d: number; dh: number; dd: number; g: number; th: number }>(
         `SELECT (SELECT max(created_at) FROM signature_handoff_sends WHERE recipient_id = $1) AS last,
                 (SELECT count(*) FROM signature_handoff_sends WHERE recipient_id = $1 AND created_at > now() - interval '1 hour')::int AS h,
                 (SELECT count(*) FROM signature_handoff_sends WHERE recipient_id = $1 AND created_at > now() - interval '1 day')::int AS d,
                 (SELECT count(*) FROM signature_handoff_sends WHERE tenant_id = $2 AND destination = $3 AND created_at > now() - interval '1 hour')::int AS dh,
                 (SELECT count(*) FROM signature_handoff_sends WHERE tenant_id = $2 AND destination = $3 AND created_at > now() - interval '1 day')::int AS dd,
-                (SELECT count(*) FROM signature_handoff_sends WHERE destination = $3 AND created_at > now() - interval '1 hour')::int AS g`,
+                (SELECT count(*) FROM signature_handoff_sends WHERE destination = $3 AND created_at > now() - interval '1 hour')::int AS g,
+                (SELECT count(*) FROM signature_handoff_sends WHERE tenant_id = $2 AND created_at > now() - interval '1 hour')::int AS th`,
         [r.id, e.tenant_id, dest],
       );
       const wait = c?.last ? SEND_COOLDOWN_S - Math.floor((Date.now() - new Date(c.last).getTime()) / 1000) : 0;
@@ -219,6 +220,16 @@ export async function signatureHandoffRoutes(app: FastifyInstance, s: Services) 
         Number(c?.g ?? 0) >= config.otp.maxPerDestinationGlobalHour
       )
         throw new AppError(429, "handoff_destination_limit", "Se mandaron demasiados mensajes a ese destino: copiá el link o probá más tarde");
+      // Y por organización y hora, el mismo tope que los códigos OTP: los de arriba son por firmante y por destino, y
+      // con muchos sobres y destinatarios una organización mandaba mensajes (con costo) a teléfonos distintos sin límite.
+      if (Number(c?.th ?? 0) >= config.otp.maxPerTenantHour) {
+        req.log.warn({ tenantId: e.tenant_id }, "pase de firma: la organización llegó a su tope de mensajes por hora");
+        throw new AppError(
+          429,
+          "handoff_send_limit",
+          "Se mandaron demasiados links por mensaje: copiá el link y pegalo en el chat, o probá más tarde",
+        );
+      }
       await t.query(
         `INSERT INTO signature_handoff_sends (id, tenant_id, handoff_id, recipient_id, channel, destination) VALUES ($1,$2,$3,$4,$5,$6)`,
         [sendId, e.tenant_id, h.id, r.id, input.channel, dest],

@@ -69,7 +69,7 @@ import {
 } from "./providers";
 import { validateKommoDomain } from "./kommo";
 import { validateTotvsBaseUrl } from "./totvs";
-import { assertPublicDestination } from "../webhooks";
+import { assertPublicDestination, destinationErrorText } from "../webhooks";
 import { assertChannelsAllowed } from "../channel-policy";
 import { validatePipedriveDomain } from "./pipedrive";
 
@@ -765,7 +765,8 @@ export async function crmRoutes(app: FastifyInstance, s: Services) {
         baseUrl = validateTotvsBaseUrl(input.baseUrl);
         await assertPublicDestination(baseUrl);
       } catch (err) {
-        const msg = (err as Error).message;
+        // Un nombre interno y uno inexistente dan el mismo texto (destinationErrorText): no se enumera el DNS interno.
+        const msg = err instanceof CrmError ? err.message : destinationErrorText(err);
         throw badRequest("invalid_url", (err instanceof CrmError ? msg : `No se puede usar la URL del REST de TOTVS (${msg})`).slice(0, 300));
       }
       creds = { username: input.username, password: input.password };

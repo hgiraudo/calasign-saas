@@ -162,12 +162,28 @@ function checkContact(
 
 const masked = (v: string | null | undefined) => (v ? maskDestination(v) : null);
 
+/** Correcciones manuales por sobre en 24 h (cada una puede reenviar invitaciones por correo, SMS o WhatsApp). */
+export const MAX_CORRECTIONS_PER_DAY = 20;
+
 export async function correctEnvelope(db: Db, a: AuthContext, envelopeId: string, body: unknown) {
   const input = CorrectEnvelopeInput.parse(body);
   const e = await lockEnvelope(db, a.tenantId, envelopeId);
   if (e.status !== "sent") throw conflict("not_in_progress", "Solo se corrige un sobre enviado y en curso");
   // Vencido aunque el barrido no lo haya marcado: corregirlo (p. ej. extender el vencimiento) no lo revive.
   if (pastExpiry(e)) throw new AppError(410, "envelope_closed", "El sobre ya venció");
+  // Tope diario por sobre: una corrección de contacto o de canales vuelve a mandar la invitación, y sin tope se podía
+  // repetir sin fin (mensajes con costo a un tercero, con la marca de la plataforma, y evidencia que crece sin límite).
+  const corrected = await db.one<{ n: number }>(
+    `SELECT count(*)::int AS n FROM envelope_events WHERE envelope_id = $1 AND type = 'envelope.corrected' AND occurred_at > now() - interval '24 hours'`,
+    [e.id],
+  );
+  if ((corrected?.n ?? 0) >= MAX_CORRECTIONS_PER_DAY) {
+    throw new AppError(
+      429,
+      "corrections_daily_limit",
+      `El sobre ya se corrigió ${MAX_CORRECTIONS_PER_DAY} veces en las últimas 24 horas: probá mañana`,
+    );
+  }
   const diff: Record<string, unknown> = {};
   const recips = new Map((await db.query<any>(`SELECT * FROM recipients WHERE envelope_id = $1`, [e.id])).map((r) => [r.id, r]));
   const groupBefore = await currentSignerGroup(db, e.id);
@@ -939,6 +955,24 @@ export async function experienceRoutes(app: FastifyInstance, s: Services) {
         throw conflict(
           "unverified_recipient",
           "Ese destinatario se registró en un formulario web sin validar su correo: no se le envían copias (puede descargarla desde su link)",
+        );
+      }
+      // La misma regla que un recordatorio manual (envelopes.ts), por destinatario: cada reenvío puede ser un WhatsApp
+      // (con costo) o un correo con la marca de la plataforma, y sin esto sólo lo frenaba el límite general de pedidos.
+      const sent = await t.one<{ recent: boolean; today: number }>(
+        `SELECT COALESCE(bool_or(occurred_at > now() - interval '10 minutes'), false) AS recent, count(*)::int AS today
+           FROM envelope_events
+          WHERE envelope_id = $1 AND type = 'envelope.copy_resent' AND data->>'recipientId' = $2 AND occurred_at > now() - interval '24 hours'`,
+        [e.id, r.id],
+      );
+      if (sent?.recent) {
+        throw new AppError(429, "copy_resent_recently", "Ya se le reenvió la copia hace unos minutos: esperá un poco antes de mandarla otra vez");
+      }
+      if ((sent?.today ?? 0) >= config.reminders.manualMaxPerDay) {
+        throw new AppError(
+          429,
+          "copy_resend_daily_limit",
+          `Ya se le reenvió la copia ${config.reminders.manualMaxPerDay} veces en las últimas 24 horas: probá mañana`,
         );
       }
       await enqueue(t, "notify", { kind: "completed", envelopeId: e.id, recipientId: r.id, tenantId: e.tenant_id });

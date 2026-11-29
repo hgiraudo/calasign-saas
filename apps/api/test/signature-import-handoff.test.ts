@@ -300,6 +300,25 @@ describe("firma dibujada en el celular (pase de firma)", () => {
     expect(r.json().error.code).toBe("handoff_destination_limit");
   });
 
+  it("tope por organización y hora (auditoría F2-79): con muchos firmantes y teléfonos distintos, la organización no manda sin límite", async () => {
+    const { config } = await import("../src/config");
+    const otp = config.otp as { maxPerTenantHour: number };
+    const prev = otp.maxPerTenantHour;
+    try {
+      const first = await setup();
+      expect((await signing(first.token, "/signature-handoffs", "POST", { channel: "sms", phone: "+5491177770001" })).statusCode).toBe(201);
+      // El tope queda en lo que la organización ya mandó en la última hora: el siguiente, de otro firmante a otro teléfono, no sale.
+      const sent = await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM signature_handoff_sends WHERE tenant_id = $1`, [tenant]);
+      otp.maxPerTenantHour = sent!.n;
+      const next = await setup();
+      const r = await signing(next.token, "/signature-handoffs", "POST", { channel: "sms", phone: "+5491177770002" });
+      expect(r.statusCode).toBe(429);
+      expect(r.json().error.code).toBe("handoff_send_limit");
+    } finally {
+      otp.maxPerTenantHour = prev;
+    }
+  });
+
   it("Telegram solo al chat vinculado: sin vincular, handoff_channel_unavailable", async () => {
     const s = await setup();
     const h = (await signing(s.token, "/signature-handoffs", "POST", {})).json();

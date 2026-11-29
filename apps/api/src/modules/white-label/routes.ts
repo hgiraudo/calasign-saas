@@ -57,6 +57,13 @@ import { OTP_MESSAGES, hasCodeVariable } from "./otp-text";
 
 const generateRsaKeyPair = promisify(generateKeyPair);
 
+/**
+ * Topes por organización: sin ellos, cada alta dejaba una fila (y, en los dominios de correo, una clave privada) sin
+ * límite, y el listado de sub-marcas hace varias consultas por marca.
+ */
+export const MAX_EMAIL_DOMAINS = 20;
+export const MAX_BRANDS = 100;
+
 const isLocalEnv = () => config.environment === "local";
 const appHost = () => new URL(config.appUrl).hostname.toLowerCase();
 
@@ -447,6 +454,8 @@ export async function whiteLabelRoutes(app: FastifyInstance, s: Services) {
     await requireWhiteLabel(s.db, a.tenantId);
     const input = CreateBrandInput.parse(req.body);
     if (input.config) await validateConfig(s.db, a.tenantId, input.config);
+    const brands = await s.db.one<{ n: number }>(`SELECT count(*)::int AS n FROM brands WHERE tenant_id = $1`, [a.tenantId]);
+    if ((brands?.n ?? 0) >= MAX_BRANDS) throw badRequest("too_many_brands", `Máximo ${MAX_BRANDS} sub-marcas por organización`);
     const id = uuidv7();
     const slug = `${slugify(input.name).slice(0, 40) || "marca"}-${randomToken(4)
       .toLowerCase()
@@ -733,6 +742,10 @@ export async function whiteLabelRoutes(app: FastifyInstance, s: Services) {
     assertClaimable(domain);
     const existing = await s.db.one<any>(`SELECT * FROM email_domains WHERE tenant_id = $1 AND domain = $2`, [a.tenantId, domain]);
     if (existing) return emailDomainToApi(existing);
+    const domains = await s.db.one<{ n: number }>(`SELECT count(*)::int AS n FROM email_domains WHERE tenant_id = $1`, [a.tenantId]);
+    if ((domains?.n ?? 0) >= MAX_EMAIL_DOMAINS) {
+      throw badRequest("too_many_email_domains", `Máximo ${MAX_EMAIL_DOMAINS} dominios de correo por organización: quitá uno que no uses`);
+    }
     // Asíncrona: la versión sincrónica ocupaba el hilo ~80 ms (hasta 330) por pedido, para todas las organizaciones.
     const { publicKey, privateKey } = await generateRsaKeyPair("rsa", { modulusLength: 2048 });
     const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");

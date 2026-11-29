@@ -770,6 +770,17 @@ describe("negociaciones", () => {
     });
     expect(prop.statusCode).toBe(400);
     expect(prop.json().error.code).toBe("template_syntax");
+    // Auditoría F2-70: la contraparte no puede sumar variables (datos que el documento no mostraba) ni marcas de firma
+    // (un rol de firma nuevo) en el texto de una cláusula; antes sólo se validaba la sintaxis.
+    for (const newValue of ["Dos. Margen: {{interno.margen}}", "Dos.\n\n{{firma:Testigo}}"]) {
+      const bad = await app.inject({
+        method: "POST",
+        url: `/v1/public/negotiations/${token}/proposals`,
+        payload: { kind: "clause", key: "negc2", newValue },
+      });
+      expect(bad.statusCode, newValue).toBe(400);
+      expect(bad.json().error.code, newValue).toBe("not_negotiable");
+    }
     expect(
       (
         await app.inject({

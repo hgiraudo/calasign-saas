@@ -42,7 +42,8 @@ export function parseFilter(filter: string | undefined, allowed: string[]): { at
   if (!filter) return null;
   // Largo acotado: la regex retrocede en O(n³) sobre una cadena de espacios (2000 espacios = 2 s de CPU por pedido).
   if (filter.length > 512) throw new ScimError(400, "Filtro demasiado largo", "invalidFilter");
-  const m = /^\s*([A-Za-z.[\]" ]+?)\s+eq\s+"((?:[^"\\]|\\.)*)"\s*$/i.exec(filter);
+  // Sin los espacios de los extremos antes del regex: con ellos adentro, 512 espacios costaban ~60 ms de CPU.
+  const m = /^([A-Za-z.[\]" ]+?)\s+eq\s+"((?:[^"\\]|\\.)*)"$/i.exec(filter.trim());
   if (!m) throw new ScimError(400, `Filtro no admitido: ${filter}`, "invalidFilter");
   let attr = m[1].trim();
   if (/^emails\[type eq "work"\]\.value$/i.test(attr) || /^emails$/i.test(attr)) attr = "emails.value";

@@ -128,6 +128,10 @@ describe("finalización de originales viejos", () => {
     failing.next = () => new InvalidPdfError("pdf_form_unsupported", "El PDF tiene un formulario cuyos campos no se pueden fijar tal como se ven");
     // Primer intento de 8: no lanza (la cola no lo reintenta) y ya queda registrado el fallo.
     await expect(handlers.finalize({ envelopeId: env, tenantId: tenant }, { id: 1, attempts: 1, maxAttempts: 8 })).resolves.toBeUndefined();
+    // Auditoría F2-32: si el worker muere justo después de registrarlo, la cola repite el job: no agrega un segundo
+    // evento ni manda un segundo correo.
+    failing.next = () => new InvalidPdfError("pdf_form_unsupported", "El PDF tiene un formulario cuyos campos no se pueden fijar tal como se ven");
+    await expect(handlers.finalize({ envelopeId: env, tenantId: tenant }, { id: 1, attempts: 2, maxAttempts: 8 })).resolves.toBeUndefined();
 
     const failed = await db.query<any>(`SELECT data FROM envelope_events WHERE envelope_id = $1 AND type = 'envelope.finalize_failed'`, [env]);
     expect(failed).toHaveLength(1);

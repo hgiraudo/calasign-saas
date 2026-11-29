@@ -122,6 +122,8 @@ export interface CreateInvitationResponse {
   invitation: Invitation;
   /** Link de aceptación. Se devuelve solo al crearla (también se envía por correo). */
   acceptUrl: string;
+  /** false si el correo no salió (falló el envío o la dirección está suprimida): hay que compartir el link a mano. */
+  emailSent?: boolean;
 }
 
 /** Vista pública de una invitación (por su token). */

@@ -404,12 +404,12 @@ const SAFE_NAMED = new Set(["NextPage", "PrevPage", "FirstPage", "LastPage"]);
 const DROPPED_ANNOTS = new Set(["FileAttachment", "Sound", "Movie", "RichMedia", "Screen", "3D"]);
 
 /**
- * Destino de un enlace que se conserva: http, https o mailto. Sin esquema, sólo lo que empieza con "www." (pdf.js lo
+ * Destino de un enlace que se conserva: http, https, mailto o tel (un teléfono en un contrato). Sin esquema, sólo lo que empieza con "www." (pdf.js lo
  * abre como http). `javascript:`, `file:`, `data:`, rutas de red o relativas (que un lector resuelve contra la ubicación
  * del archivo) no: pdf.js no los abre, otros lectores sí. Se compara el comienzo tal cual está escrito (sin espacios
  * iniciales): un esquema partido con tabulaciones o saltos de línea no coincide y se descarta.
  */
-const SAFE_URI = /^(?:https?:|mailto:|www\.)/i;
+const SAFE_URI = /^(?:https?:|mailto:|tel:|www\.)/i;
 
 /** Acción que se conserva: URI (a un destino web o de correo), GoTo o Named estándar, sin acciones encadenadas (/Next). */
 function keepAction(ctx: PDFContext, a: PDFObject | undefined): boolean {

@@ -1005,6 +1005,22 @@ export async function negotiationRoutes(app: FastifyInstance, s: Services) {
         }
       }
       old = c[input.key];
+      // La contraparte cambia el texto, no lo que el documento saca de los datos ni quién firma: una propuesta con
+      // {{interno.margen}} o {{firma:Testigo}}, si el remitente la aceptaba, mostraba datos que la plantilla no mostraba
+      // (y que no son negociables) o sumaba un rol de firma. Se admite lo que el texto actual ya trae y las variables
+      // negociables.
+      const cur = analyzeTemplate(old);
+      const next = analyzeTemplate(input.newValue);
+      const knownVars = new Set([...cur.variables, ...negotiableVariables(n)]);
+      const knownLoops = new Set(cur.loops.map((l) => l.path));
+      const knownRoles = new Set(cur.roles.map((r) => r.toLowerCase()));
+      if (
+        next.variables.some((v) => !knownVars.has(v)) ||
+        next.loops.some((l) => !knownLoops.has(l.path)) ||
+        next.roles.some((r) => !knownRoles.has(r.toLowerCase()))
+      ) {
+        throw badRequest("not_negotiable", "La cláusula propuesta no puede sumar variables ({{…}}) ni marcas de firma que el texto actual no tiene");
+      }
     }
     if (old === input.newValue) throw badRequest("no_change", "El valor propuesto es igual al actual");
     // Con la negociación bloqueada: si mientras tanto se aceptó (el sobre ya salió) o cambió de versión, la propuesta

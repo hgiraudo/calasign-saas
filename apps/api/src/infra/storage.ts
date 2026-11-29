@@ -173,10 +173,26 @@ class S3BlobStore implements BlobStore {
   async delete(key: string) {
     const { m, c } = await this.clientP;
     const Key = this.prefix + key;
-    const r = await c.send(new m.ListObjectVersionsCommand({ Bucket: this.bucket, Prefix: Key }));
-    const all = [...(r.Versions ?? []), ...(r.DeleteMarkers ?? [])].filter((v: any) => v.Key === Key);
-    for (const v of all) await c.send(new m.DeleteObjectCommand({ Bucket: this.bucket, Key, VersionId: v.VersionId }));
-    if (all.length === 0) await c.send(new m.DeleteObjectCommand({ Bucket: this.bucket, Key }));
+    // Paginado: una respuesta trae a lo sumo 1.000 versiones; sin seguir IsTruncated, el resto quedaba sin borrar.
+    let found = 0;
+    let KeyMarker: string | undefined;
+    let VersionIdMarker: string | undefined;
+    for (let page = 0; page < 100; page++) {
+      const r: {
+        Versions?: { Key?: string; VersionId?: string }[];
+        DeleteMarkers?: { Key?: string; VersionId?: string }[];
+        IsTruncated?: boolean;
+        NextKeyMarker?: string;
+        NextVersionIdMarker?: string;
+      } = await c.send(new m.ListObjectVersionsCommand({ Bucket: this.bucket, Prefix: Key, KeyMarker, VersionIdMarker }));
+      const all = [...(r.Versions ?? []), ...(r.DeleteMarkers ?? [])].filter((v) => v.Key === Key);
+      found += all.length;
+      for (const v of all) await c.send(new m.DeleteObjectCommand({ Bucket: this.bucket, Key, VersionId: v.VersionId }));
+      if (!r.IsTruncated) break;
+      KeyMarker = r.NextKeyMarker;
+      VersionIdMarker = r.NextVersionIdMarker;
+    }
+    if (found === 0) await c.send(new m.DeleteObjectCommand({ Bucket: this.bucket, Key }));
   }
 }
 

@@ -65,6 +65,7 @@ async function createPgDb(url: string): Promise<Db> {
     pool,
     async (fn) => {
       const client = await pool.connect();
+      let broken = false;
       try {
         await client.query("BEGIN");
         const inner: Db = wrap(client, (f) => f(inner), async () => {});
@@ -72,10 +73,13 @@ async function createPgDb(url: string): Promise<Db> {
         await client.query("COMMIT");
         return res;
       } catch (e) {
-        await client.query("ROLLBACK").catch(() => {});
+        // Si el ROLLBACK falla, la conexión puede quedar con la transacción abortada: se descarta en vez de volver al pool.
+        await client.query("ROLLBACK").catch(() => {
+          broken = true;
+        });
         throw e;
       } finally {
-        client.release();
+        client.release(broken ? true : undefined);
       }
     },
     close,

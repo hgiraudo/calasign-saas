@@ -395,7 +395,7 @@
    "apps/api/src/infra/evidence.ts": 2,
    "apps/api/src/infra/kms.ts": 3,
    "apps/api/src/infra/queue.ts": 4,
-   "apps/api/src/infra/storage.ts": 4,
+   "apps/api/src/infra/storage.ts": 3,
    "apps/api/src/lib/http-body.ts": 1,
    "apps/api/src/modules/access.ts": 5,
    "apps/api/src/modules/agreements/common.ts": 3,
@@ -494,7 +494,7 @@
    "packages/sdk-node/src/index.ts": 2
   },
   "catch-vacio": {
-   "apps/api/src/infra/db.ts": 3,
+   "apps/api/src/infra/db.ts": 2,
    "apps/api/src/infra/queue.ts": 1,
    "apps/api/src/infra/storage.ts": 3,
    "apps/api/src/lib/http-body.ts": 2,
@@ -519,7 +519,7 @@
    "apps/api/src/modules/identity/kyc.ts": 3,
    "apps/api/src/modules/identity/scim.ts": 2,
    "apps/api/src/modules/jobs.ts": 3,
-   "apps/api/src/modules/mcp/index.ts": 3,
+   "apps/api/src/modules/mcp/index.ts": 2,
    "apps/api/src/modules/oauth-tokens.ts": 1,
    "apps/api/src/modules/sessions.ts": 1,
    "apps/api/src/modules/telegram.ts": 2,

@@ -123,6 +123,9 @@ function withHtmlNote(html: string, note: string): string {
   return i >= 0 ? html.slice(0, i) + p + html.slice(i) : html + p;
 }
 
+/** Ventana en la que un documento no sellable ya informado no se vuelve a informar (reintentos del mismo job). */
+const INVALID_PDF_REPORT_WINDOW_MS = 60 * 60_000;
+
 export function createJobHandlers(d: Deps): Record<JobQueueName, JobHandler> {
   return {
     notify: (p, job) => notify(d, p, job?.id),
@@ -135,7 +138,9 @@ export function createJobHandlers(d: Deps): Record<JobQueueName, JobHandler> {
         // ocultas de un original viejo no fallan: el PDF final lleva /OCProperties con el mismo estado.
         // Si registrarlo falla, el error sale y el job se reintenta (y vuelve a llegar acá).
         if (err instanceof InvalidPdfError) {
-          await finalizeGaveUp(d, p, err);
+          // Sin repetir el registro ni el aviso si este mismo job ya lo hizo: el worker pudo morir justo después de
+          // registrarlo y la cola vuelve a correr el job.
+          await finalizeGaveUp(d, p, err, { unlessReportedSince: new Date(Date.now() - INVALID_PDF_REPORT_WINDOW_MS) });
           return;
         }
         // Último intento: el sobre no puede quedar en 'finalizing' sin que nadie se entere.

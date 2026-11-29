@@ -565,7 +565,21 @@ export async function teamRoutes(app: FastifyInstance, s: Services) {
     const emailSuppressed = await isSuppressed(s.db, input.email, a.tenantId);
     if (emailSuppressed)
       req.log.info({ tenantId: a.tenantId, invitationId: id, to: maskDestination(input.email) }, "invitación sin correo: dirección suprimida");
-    else await sendInvitationEmail(s.db, a.tenantId, input.email, org.name, inviter ?? org.name, roleForMail, acceptUrl, mailLocale);
+    // Si el envío falla, la invitación ya está creada (y la anterior, revocada): no se responde 500, que dejaba el link
+    // viejo sin servir, el nuevo sin entregar y nada en la auditoría. Se sigue, y la respuesta dice que el correo no
+    // salió (emailSent: false) para compartir el link a mano.
+    let emailSent = !emailSuppressed;
+    if (!emailSuppressed) {
+      try {
+        await sendInvitationEmail(s.db, a.tenantId, input.email, org.name, inviter ?? org.name, roleForMail, acceptUrl, mailLocale);
+      } catch (err) {
+        emailSent = false;
+        req.log.error(
+          { err: String(err), tenantId: a.tenantId, invitationId: id, to: maskDestination(input.email) },
+          "no se pudo enviar la invitación",
+        );
+      }
+    }
     await auditFromRequest(s.db, req, a, "member.invited", {
       targetType: "invitation",
       targetId: id,
@@ -576,7 +590,7 @@ export async function teamRoutes(app: FastifyInstance, s: Services) {
       [id],
     );
     reply.code(201);
-    return { invitation: toInvitation(row), acceptUrl };
+    return { invitation: toInvitation(row), acceptUrl, emailSent };
   });
 
   app.delete<P>("/v1/invitations/:id", { preHandler: auth }, async (req, reply) => {

@@ -3,7 +3,7 @@
 > Rama `refactor/auditoria-20261128`, creada desde `main` en `70187ce` el 28-Nov-2026, en un worktree propio
 > (`~/cala/calasign-auditoria`: el checkout principal lo usan otras sesiones y los timers de QA y mantenimiento).
 > Este documento acumula todo lo que encuentre la auditoría. Estado: **Fases 0 (inventario) y 1 (código muerto)
-> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; 3, firma y evidencia; 4, `packages/pdf`; 5, cobro y webhooks; y 6, acuerdos, MCP, CRM, conectores e IA). Los bloqueos y caídas de los bloques 1 a 4 ya se llevaron a `main` aparte (F2-1, F2-2, F2-11 a F2-15, F2-23, F2-34 a F2-43); las fases 3 a 7 todavía no empezaron.
+> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; 3, firma y evidencia; 4, `packages/pdf`; 5, cobro y webhooks; 6, acuerdos, MCP, CRM, conectores e IA; y 7, el resto de la API: `apps/api` está completa, faltan los otros paquetes, la web, las integraciones y los scripts). Los bloqueos y caídas de los bloques 1 a 4 ya se llevaron a `main` aparte (F2-1, F2-2, F2-11 a F2-15, F2-23, F2-34 a F2-43); las fases 3 a 7 todavía no empezaron.
 >
 > No reemplaza a los documentos que ya existen: la arquitectura está en [`ARQUITECTURA.md`](ARQUITECTURA.md), las
 > reglas en [`estandares/`](estandares/README.md) y el pentest interno anterior en
@@ -22,6 +22,7 @@
   - [2.5 Fase 2, bloque 4: packages/pdf](#25-fase-2-bloque-4-packagespdf)
   - [2.6 Fase 2, bloque 5: cobro y webhooks](#26-fase-2-bloque-5-cobro-y-webhooks)
   - [2.7 Fase 2, bloque 6: acuerdos, MCP, CRM, conectores, IA y formularios web](#27-fase-2-bloque-6-acuerdos-mcp-crm-conectores-ia-y-formularios-web)
+  - [2.8 Fase 2, bloque 7: resto de la API](#28-fase-2-bloque-7-resto-de-la-api)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -569,7 +570,7 @@ desconocida ya no da 502 al firmante.
 | # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
 |---|---|---|---|---|
 | F2-57 | `infra/queue.ts:225-238`, `worker.ts:30`, `webhooks.ts:38-41` | medio | **Una organización con webhooks lentos ocupa todos los workers.** La cola no tiene cupo por organización ni por endpoint: 20 endpoints que aceptan la conexión y no responden son 20 entregas de 10 s por evento, con 8 intentos. Un envío masivo de 500 sobres encola 10.000 entregas, unas 7 horas de los 4 workers por delante de los trabajos de igual prioridad de las demás organizaciones (webhooks, exportaciones, CRM, acuerdos). Correos y finalización tienen más prioridad y sólo esperan a que se libere un worker (hasta ~10 s). La desactivación automática pide 50 fallas y 72 h. Demostrado leyendo el camino; no se midió con un receptor | El fix es un cupo por organización en la toma de trabajos (columna nueva en `jobs`) o un pool aparte para webhooks: esquema y operación. Decisión D-15 |
-| F2-61 | `webhooks.ts:160,177` y quienes lo usan (`storage-export.ts:1053`, `crm/index.ts:766`, `agreements/workflows.ts:864`, descarga de documentos por URL) | bajo | Lo que quedó de F2-58. El mismo mensaje «resuelve a una dirección interna» sigue llegando al cliente en la exportación a almacenamiento, el CRM, los pasos HTTP de workflows y la descarga de documentos por URL, donde además está documentado como ejemplo en el OpenAPI. Y los webhooks salen a cualquier puerto: los errores de conexión delatan qué puertos tiene abiertos un host público de terceros | Cambiar un mensaje documentado de la API pública y limitar puertos (443, quizá 8443) puede romper integraciones de clientes: va con D-15 |
+| F2-61 | `webhooks.ts:160,177` y quienes lo usan (`crm/index.ts:766`, `agreements/workflows.ts:864`, descarga de documentos por URL) | bajo | Lo que quedó de F2-58. El mismo mensaje «resuelve a una dirección interna» sigue llegando al cliente en el CRM, los pasos HTTP de workflows y la descarga de documentos por URL, donde además está documentado como ejemplo en el OpenAPI. Y los webhooks salen a cualquier puerto: los errores de conexión delatan qué puertos tiene abiertos un host público de terceros | Cambiar un mensaje documentado de la API pública y limitar puertos (443, quizá 8443) puede romper integraciones de clientes: va con D-15 |
 
 #### Sospechas sin confirmar (de los revisores; no las verifiqué)
 
@@ -690,6 +691,79 @@ Cambios de comportamiento observable: un texto de más de 200 caracteres ya no s
   cifrados y fuera de los listados; firma del webhook de HubSpot en tiempo constante; respuestas de terceros acotadas;
   la IA es opcional por organización, su salida se valida y las sugerencias no se aplican solas.
 
+### 2.8 Fase 2, bloque 7: resto de la API
+
+Unas 14.000 líneas, lo último de `apps/api`. Leí entero `embed.ts` (firma embebida; sin hallazgos). Dos revisores de
+sólo lectura leyeron enteros, uno `data/`, `white-label/`, `custom-domains.ts`, `storage-export.ts`, `branding.ts`,
+`organization-settings.ts`, `integrations-static.ts` y `spa.ts`; el otro `notifications/`, `bulk.ts`, `templates.ts`,
+`experience.ts`, `envelope-oneshot.ts`, `lowcode.ts`, `audit.ts`, `reminders.ts`, `logic.ts`, `mappers.ts`,
+`fieldvalues.ts`, `stamp-fields.ts`, `pdf-source.ts`, `channel-policy.ts`, `admin-alerts.ts`, `security-notices.ts` y
+el resto de `devapi/`. No se leyeron los `openapi*.ts` (documentación generada a mano, sin lógica) más que por arriba.
+
+#### Corregido
+
+| # | Dónde | Severidad | Qué pasaba | Fix | Test |
+|---|---|---|---|---|---|
+| F2-72 | `bulk.ts:219,257-262` (`csvToRows`) | **alto** | **Un CSV de envío masivo con un millón de columnas bloqueaba la API.** Se acotaban las filas (5.000) y no las columnas, y cada fila se recorre contra todas: 1 MB (un millón de comas y 100 filas) eran 2,7 s; con el archivo máximo de 10 MB, unos 15 minutos (extrapolado por el revisor). Lo dispara cualquier miembro que pueda crear sobres en un plan con envío masivo, también desde la validación previa | Más de 500 columnas: error de archivo, sin recorrer las filas | `test/auditoria-bloque7.test.ts`, visto fallar (5,4 s) |
+| F2-73 | `logic.ts:35-50` (`validateLogic`) | **alto** | **500 campos número con la misma etiqueta y fórmulas largas eran 8,6 s**, dentro de la transacción y con el sobre o la plantilla bloqueados. Por cada etiqueta repetida se volvían a leer todas las fórmulas. Cualquier miembro que pueda crear sobres, en cualquier plan (cuerpo de 362 KB) | Las etiquetas citadas por las fórmulas se calculan una sola vez | Mismo archivo, visto fallar (6,1 s); otro test fija que la regla sigue rechazando lo que rechazaba |
+| F2-75 | `custom-domains.ts:443-447`, `white-label/routes.ts:686-692`, `data/sso-domains.ts:143-147` | medio | **Un «verificar» manual que fallaba mantenía verificado para siempre un dominio perdido.** El intento fallido dejaba el dominio verificado y anotaba «controlado recién»; la re-verificación periódica sólo mira los controlados hace más de 6 h. Una organización que ya no controla el dominio (o a la que el dueño le quitó los registros para revocarla) lo conservaba apretando «verificar» cada tanto: seguía recibiendo certificados y links de firma en ese host, su proveedor de identidad seguía siendo el destino de «Continuar con SSO» para esos correos, y el dueño real recibía «ya lo verificó otra organización» | Un intento fallido sobre un dominio ya verificado no toca la fecha del último control (ni, en SSO, la marca de la primera falta) | `test/auditoria-dominios.test.ts`, visto fallar para dominio propio y SSO. El de sub-marca tiene el mismo fix y no tiene test propio |
+| F2-74 | `templates.ts:747-767` (`planFromTemplate`) | medio | El prellenado no tiene tope de claves y cada una recorría todos los campos dos veces: 50.000 claves (1,2 MB) contra una plantilla de 500 campos eran 3,2 s | Campos indexados por id y por etiqueta | `test/auditoria-bloque7.test.ts`, visto fallar (2,2 s), con las reglas de siempre verificadas |
+| F2-76 | `white-label/routes.ts:731` | medio | El alta de un dominio de correo generaba la clave DKIM (RSA de 2.048 bits) de forma sincrónica: unos 80 ms de hilo ocupado por pedido (hasta 330), para todas las organizaciones. Con el límite general de 600 pedidos por minuto, un administrador con marca blanca ocupaba casi todo el hilo | Generación asíncrona. El tope de dominios por organización queda en D-17 | Sin test propio: los de `white-label.test.ts` siguen pasando |
+| F2-77 | `storage-export.ts:1247,1468,1707` | bajo | Lo que había quedado de F2-58 para la exportación a S3: el alta, la prueba y el error guardado de una conexión distinguían «resuelve a una dirección interna» de un nombre inexistente | `destinationErrorText`, como en webhooks | Cubierto por el test de F2-58 |
+
+Cambios de comportamiento observable: un CSV de envío masivo con más de 500 columnas se rechaza; verificar a mano un
+dominio ya verificado, si falla, ya no actualiza la fecha del último control.
+
+#### Encontrado y no corregido
+
+| # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
+|---|---|---|---|---|
+| F2-78 | `experience.ts:928-954,373-375` | medio | **Reenviar la copia final y corregir canales no tienen espera ni tope.** Cada llamada a `resend-copy` encola un aviso (correo, WhatsApp con costo, Telegram), y alternar los canales de un destinatario en una corrección reencola la invitación: el dueño de un sobre puede bombardear a un tercero con la marca de la plataforma, gastar WhatsApp y hacer crecer la evidencia sin límite. `/remind` sí tiene 10 minutos de espera y tope diario por este motivo | El fix es un tope nuevo (una respuesta 429 que hoy no existe en esas rutas): decisión D-17 |
+| F2-79 | `signature-handoff.ts:201-218` | medio | **El pase de firma por SMS o WhatsApp no tiene tope por organización.** El teléfono lo elige quien tiene el link, en cualquier país; los topes son por destinatario y por destino. Con 50 destinatarios por sobre son 500 mensajes por día por sobre, también a números de tarifa especial. El código por SMS (OTP) sí tiene tope por organización | Tope nuevo y, si se quiere, restricción de prefijos de país: decisión D-17 |
+| F2-80 | `white-label/routes.ts:724,434-440` | bajo | Sin tope de dominios de correo ni de sub-marcas por organización; el listado de sub-marcas hace unas 7 consultas por marca, sin paginar | Topes de producto: D-17 |
+
+#### Sospechas sin confirmar (de los revisores; no las verifiqué)
+
+- `storage-export.ts:471-485`: la carpeta de Drive se resuelve con llamadas a Drive dentro de una transacción con la
+  conexión bloqueada; con una ruta de 150 segmentos y varias pruebas a la vez se podría agotar el pool de la base.
+- `custom-domains.ts`: la caché de dominios es por proceso; si el barrido corre en el worker, la API sigue resolviendo
+  un dominio dado de baja hasta 60 s.
+- `anchors.ts:59`: cada ancla de texto distinta vuelve a leer el PDF entero (500 anclas × 10 documentos, sin medir).
+- `experience.ts:828`: confirmar una firma presencial pide sólo el token, no la cookie de la sesión del anfitrión.
+- `audit.ts:215-232`: un inicio de sesión fallido anónimo escribe un evento en todas las organizaciones de la cuenta.
+- `packages/shared/src/white-label.ts:44`: `{{constructor}}` en una plantilla de texto de la marca imprime una función
+  heredada (cosmético, sólo en plantillas propias).
+
+#### Observaciones de producto (no son bugs)
+
+- `telegramChatId` libre en los destinatarios: una organización puede escribir, con el bot de la plataforma, a
+  cualquier chat que lo haya iniciado. WhatsApp sale a cualquier número, limitado sólo por el cupo de sobres.
+- El nombre de la organización va como nombre visible sobre la dirección de la plataforma, y el mensaje del sobre puede
+  llevar URLs que el cliente de correo convierte en links.
+- La verificación de un dominio acepta que apunte a la plataforma por registro A: detrás de IPs compartidas (CDN, ALB)
+  ese control lo pasa cualquier dominio de esas IPs; el TXT sigue siendo obligatorio.
+- En el host de la plataforma, las páginas de firma y de formularios aplican nombre, textos y CSS de la marca de quien
+  envía; hoy no hay navegación desde ahí hacia el inicio de sesión.
+- La política de KMS sugerida para BYOK liga la clave al bucket compartido de la celda, no a la organización.
+
+#### Sin hallazgos
+
+- `embed.ts`: código de un solo uso de 5 minutos, token de sesión derivado en vez del link permanente, orígenes del
+  iframe siempre dentro de los autorizados; la emisión pasa por el control de acceso al sobre.
+- Multi-tenant y roles en todo el bloque: sin IDOR; la visibilidad restringida de sobres y plantillas se respeta en
+  listados, búsqueda y envío masivo; una ruta autenticada que cambia datos y no tiene política propia se rechaza.
+- Correo: todo el HTML escapado, links siempre al dominio de la plataforma o de la organización, sin inyección de
+  cabeceras (el revisor probó CRLF en asunto, nombres, remitente y reply-to). `ses-feedback` verifica la firma de SNS,
+  el tópico y que el certificado sea de `amazonaws.com`.
+- Dominios propios: TXT con token aleatorio más CNAME o A, raíces de la plataforma reservadas, certificados a pedido
+  sólo por loopback, sesión aislada por host, ningún link armado con la cabecera `Host`.
+- Marca blanca: colores, fuentes y URLs por lista blanca; CSS propio sin `url(` ni `@import`; logos por firma real y
+  SVG servidos con `sandbox`; vista previa con origen opaco.
+- Exportación y BYOK: credenciales cifradas y nunca devueltas, S3 por el guard anti-SSRF en cada conexión, fallo
+  cerrado si la clave se deshabilita.
+- Descarga de documentos por URL: guard anti-SSRF, sin redirecciones, tamaño acotado. Fórmulas: parser propio, sin
+  `eval`, con ciclos validados.
+
 ---
 
 ## 3. Requiere decisión
@@ -714,3 +788,4 @@ Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
 | D-14 | **Detector de cambios después de una firma y lectura de CRL grandes (F2-44, F2-45, F2-47).** Rehacer el recorrido del xref de `revisions.ts` con las reglas de pdf.js y que falle cerrado; un lector de CRL acotado; quitar las anotaciones que sólo se ven al imprimir | Son los tres cambios de más riesgo de falsos positivos sobre PDFs legítimos: conviene hacerlos como un trabajo aparte, con su batería de PDFs reales, y no dentro de una pasada de auditoría |
 | D-15 | **Cupo de la cola por organización y puertos de los webhooks (F2-57, F2-61).** Que una organización no pueda ocupar todos los workers con webhooks lentos: cupo por organización o endpoint al tomar trabajos, o un pool aparte; si los webhooks salen sólo a 443; y si el mensaje «resuelve a una dirección interna» se unifica también en el resto de la API | El cupo necesita una columna nueva en `jobs` (esquema) o cambiar cómo se despliegan los workers; limitar puertos puede romper integraciones de clientes |
 | D-16 | **Qué borra la purga de una negociación y qué puede proponer la contraparte (F2-69, F2-70).** Si al purgar se vacían también las cláusulas aceptadas, las copias de plantilla, el PDF subido y los pasos guardados de un workflow, y si la vista de una negociación purgada da 410; y si una cláusula propuesta por la contraparte puede traer variables o marcas de firma | Es política de retención de datos (borrar de más no tiene vuelta) y reglas de la negociación |
+| D-17 | **Topes de envío que faltan (F2-78, F2-79, F2-80).** Espera y tope diario para reenviar la copia final y para las invitaciones que reencola una corrección de canales (como ya tiene `/remind`); tope por organización del pase de firma por SMS o WhatsApp, y si se restringen prefijos de país; tope de dominios de correo y de sub-marcas por organización | Son límites nuevos de la API pública (respuestas 429 que hoy no existen) y sus números son de producto |

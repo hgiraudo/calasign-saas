@@ -1018,8 +1018,18 @@ export interface VerifyWebhookInput {
   now?: number;
 }
 
-/** true si la firma es válida y reciente. */
+/**
+ * HMAC con clave vacía lo calcula cualquiera: con `secret: ""` (una variable de entorno sin definir) se daba por válida
+ * una firma armada sin conocer nada. Es un error de configuración, no una firma inválida más: TypeError que lo dice.
+ */
+function requireWebhookSecret(secret: unknown): void {
+  if (typeof secret !== "string" || secret === "")
+    throw new TypeError("Falta el secreto del webhook: `secret` está vacío (¿la variable de entorno no está definida?)");
+}
+
+/** true si la firma es válida y reciente. Con un secreto vacío lanza TypeError, igual que constructWebhookEvent. */
 export function verifyWebhookSignature(i: VerifyWebhookInput): boolean {
+  requireWebhookSecret(i.secret);
   try {
     constructWebhookEvent(i);
     return true;
@@ -1028,8 +1038,9 @@ export function verifyWebhookSignature(i: VerifyWebhookInput): boolean {
   }
 }
 
-/** Verifica la firma y devuelve el evento parseado; lanza WebhookSignatureError si no es válida. */
+/** Verifica la firma y devuelve el evento parseado; lanza WebhookSignatureError si no es válida (y TypeError si falta el secreto). */
 export function constructWebhookEvent(i: VerifyWebhookInput): WebhookEventPayload {
+  requireWebhookSecret(i.secret);
   if (!i.header) throw new WebhookSignatureError("Falta el header CalaSign-Signature");
   // `t=<unix>,v1=<hex>[,v1=<hex>]`: durante la rotación del secreto llegan dos v1 (nuevo y anterior).
   const pairs = i.header.split(",").map((kv) => {

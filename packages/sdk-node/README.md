@@ -108,7 +108,8 @@ app.post("/webhooks/calasign", express.raw({ type: "application/json" }), (req, 
 ```
 
 La firma es `t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`; se rechazan firmas de más de 5 minutos
-(`toleranceSec`) para evitar repeticiones.
+(`toleranceSec`) para evitar repeticiones. Con un `secret` vacío (la variable de entorno sin definir) las dos funciones
+lanzan `TypeError` en vez de verificar: con clave vacía cualquiera arma una firma válida.
 
 ## Desarrollo
 

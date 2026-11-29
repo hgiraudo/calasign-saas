@@ -56,6 +56,8 @@ CalaSign(oauth=ClientCredentials("csapp_…", "cssec_…", scope="envelopes:read
   `allowed_cell_hosts=["host", "host:puerto"]`; con `follow_cell_redirects=False` no la sigue nunca. Si no puede (no
   permitida, sin `baseUrl`, de https a http o la otra celda también responde 421), lanza el `CalaSignError` con
   `e.cell_base_url`. El cambio de celda es seguro con pedidos concurrentes desde varios hilos (lock).
+- Las redirecciones HTTP (301, 302, 303, 307, 308) no se siguen: la credencial no se reenvía a otro host ni de https a
+  http. Llegan como `CalaSignError` con `code == "unexpected_redirect"` (revisá `base_url`).
 - `envelopes.create`, `envelopes.create_and_send`, `envelopes.from_template` y `envelopes.send` usan `Idempotency-Key` automática: un reintento
   no duplica nada. Los POST sin idempotencia no se reintentan ante errores de red. Si el pedido original con la misma
   clave sigue en curso (409 `idempotency_in_progress`), el cliente espera y repite hasta recibir la respuesta guardada,
@@ -111,6 +113,9 @@ def hook():
         ...
     return "", 200
 ```
+
+Con un `secret` vacío `construct_event` y `verify_signature` lanzan `ValueError` en vez de verificar: con clave vacía
+cualquiera arma una firma válida.
 
 ## Pruebas
 

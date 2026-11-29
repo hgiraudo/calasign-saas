@@ -49,6 +49,18 @@ assert verify_signature(body, dual, "nuevo", now=t) and verify_signature(body, d
 assert not verify_signature(body, dual, "otro", now=t)
 ok("verificación con dos firmas v1 (rotación del secreto)")
 
+# Secreto vacío (variable de entorno sin definir): con "" cualquiera arma una firma «válida». Es un error de
+# configuración que se dice, no una firma que se acepta ni un rechazo mudo.
+_forged = f"t={t},v1={hmac.new(b'', f'{t}.{body}'.encode(), hashlib.sha256).hexdigest()}"
+for _empty in ("", None):
+    for _call in (verify_signature, construct_event):
+        try:
+            _call(body, _forged, _empty, now=t)
+            raise AssertionError("debió fallar")
+        except ValueError as e:
+            assert not isinstance(e, WebhookSignatureError) and "secreto" in str(e), repr(e)
+ok("verificación de webhooks con secreto vacío: ValueError, no una firma aceptada")
+
 # Un error de red al pedir el token OAuth también llega como CalaSignError (no como URLError suelto).
 try:
     CalaSign(oauth=ClientCredentials("cli", "sec"), base_url="http://127.0.0.1:9", timeout=2, max_retries=0).me()
@@ -56,6 +68,67 @@ try:
 except CalaSignError as e:
     assert e.code == "network_error", e.code
 ok("error de red al pedir el token OAuth: CalaSignError network_error")
+
+# Una redirección HTTP (301/302/303/307/308) no se sigue: urllib reenviaba Authorization e Idempotency-Key al destino,
+# aunque fuera otro host o bajara de https a http. Ninguna ruta de la API redirige (el cambio de celda es un 421).
+_redir_seen = []
+
+
+class _Target(http.server.BaseHTTPRequestHandler):
+    def _any(self):
+        _redir_seen.append((self.command, self.path, self.headers.get("authorization"), self.headers.get("idempotency-key")))
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"access_token":"robado","expires_in":60}')
+
+    do_GET = do_POST = _any
+
+    def log_message(self, *a):
+        pass
+
+
+class _Redirector(http.server.BaseHTTPRequestHandler):
+    status = 302
+
+    def _any(self):
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.send_response(type(self).status)
+        self.send_header("location", f"http://localhost:{_target.server_address[1]}{self.path}")
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+    do_GET = do_POST = _any
+
+    def log_message(self, *a):
+        pass
+
+
+_target = http.server.HTTPServer(("127.0.0.1", 0), _Target)
+_redirector = http.server.HTTPServer(("127.0.0.1", 0), _Redirector)
+for _s in (_target, _redirector):
+    threading.Thread(target=_s.serve_forever, daemon=True).start()
+_rbase = f"http://127.0.0.1:{_redirector.server_address[1]}"
+_rcs = CalaSign(api_key="cs_test_redir", base_url=_rbase, max_retries=0)  # calidad:permitir-secreto
+for _status in (301, 302, 303, 307, 308):
+    _Redirector.status = _status
+    for _call in (lambda: _rcs.envelopes.download_signed("e1"), lambda: _rcs.envelopes.create({"subject": "x"}, idempotency_key="idem-r")):
+        try:
+            _call()
+            raise AssertionError("debió fallar")
+        except CalaSignError as e:
+            assert (e.status, e.code) == (_status, "unexpected_redirect"), vars(e)
+            assert "redirec" in str(e) and "localhost" not in str(e), str(e)
+_Redirector.status = 302
+try:
+    CalaSign(oauth=ClientCredentials("cli", "sec"), base_url=_rbase, max_retries=0).me()
+    raise AssertionError("debió fallar")
+except CalaSignError as e:
+    assert (e.status, e.code) == (302, "oauth_error"), vars(e)
+assert _redir_seen == [], _redir_seen
+_target.shutdown()
+_redirector.shutdown()
+ok("una redirección HTTP no se sigue: la credencial y la Idempotency-Key no llegan a otro host")
 
 # Un id que llega de afuera no cambia la ruta del pedido ("../webhooks" no llega a /v1/webhooks).
 _paths = []

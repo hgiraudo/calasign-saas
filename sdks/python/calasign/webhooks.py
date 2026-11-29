@@ -15,7 +15,10 @@ class WebhookSignatureError(Exception):
 
 
 def construct_event(payload: Union[str, bytes], header: Optional[str], secret: str, *, tolerance: int = 300, now: Optional[float] = None) -> Dict[str, Any]:
-    """Verifica la firma (y su antigüedad) y devuelve el evento. Usar el cuerpo CRUDO del POST."""
+    """Verifica la firma (y su antigüedad) y devuelve el evento. Usar el cuerpo CRUDO del POST.
+
+    Con un secreto vacío lanza ValueError (no WebhookSignatureError): es un error de configuración."""
+    _require_secret(secret)
     if not header:
         raise WebhookSignatureError("Falta el header CalaSign-Signature")
     # `t=<unix>,v1=<hex>[,v1=<hex>]`: durante la rotación del secreto llegan dos v1 (nuevo y anterior).
@@ -48,7 +51,15 @@ def construct_event(payload: Union[str, bytes], header: Optional[str], secret: s
         raise WebhookSignatureError("El cuerpo del webhook no es JSON válido") from None
 
 
+def _require_secret(secret: object) -> None:
+    # HMAC con clave vacía lo calcula cualquiera: con secret="" (una variable de entorno sin definir) se daba por válida
+    # una firma armada sin conocer nada. No es una firma inválida más: se dice qué falta.
+    if not isinstance(secret, str) or not secret:
+        raise ValueError("Falta el secreto del webhook: `secret` está vacío (¿la variable de entorno no está definida?)")
+
+
 def verify_signature(payload: Union[str, bytes], header: Optional[str], secret: str, *, tolerance: int = 300, now: Optional[float] = None) -> bool:
+    """True si la firma es válida y reciente. Con un secreto vacío lanza ValueError, igual que construct_event."""
     try:
         construct_event(payload, header, secret, tolerance=tolerance, now=now)
         return True

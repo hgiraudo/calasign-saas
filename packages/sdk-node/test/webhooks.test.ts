@@ -88,3 +88,31 @@ describe("cuerpo", () => {
     rejects(`t=${t},v1=${mac(t, body, "otro")}`, /Firma inválida/);
   });
 });
+
+describe("secreto vacío", () => {
+  // HMAC con clave vacía lo calcula cualquiera: con secret "" (una variable de entorno sin definir) esta firma verificaba.
+  const forged = `t=${t},v1=${mac(t, body, "")}`;
+
+  it("es un error de configuración que se dice (TypeError), no una firma aceptada ni un rechazo mudo", () => {
+    for (const empty of ["", undefined, null] as unknown as string[]) {
+      for (const run of [verifyWebhookSignature, constructWebhookEvent]) {
+        let err: unknown;
+        try {
+          run({ payload: body, header: forged, secret: empty, now });
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(TypeError);
+        expect(err).not.toBeInstanceOf(WebhookSignatureError);
+        expect((err as Error).message).toMatch(/Falta el secreto del webhook/);
+      }
+    }
+  });
+
+  it("con un secreto real, esa misma firma armada sin secreto se rechaza y la legítima vale", () => {
+    expect(verifyWebhookSignature({ payload: body, header: forged, secret, now })).toBe(false);
+    expect(verifyWebhookSignature({ payload: body, header: `t=${t},v1=${mac(t)}`, secret, now })).toBe(true);
+    // Un secreto de un solo carácter no es «vacío».
+    expect(verifyWebhookSignature({ payload: body, header: `t=${t},v1=${mac(t, body, "x")}`, secret: "x", now })).toBe(true);
+  });
+});

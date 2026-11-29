@@ -19,6 +19,23 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Typed
 
 __all__ = ["CalaSign", "CalaSignError", "ClientCredentials", "CreateEnvelopeResponse"]
 
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """No sigue ninguna redirección HTTP. El manejador por defecto de urllib copia los headers del pedido al destino de
+    un 301/302/303/307/308 (Authorization, Idempotency-Key), aunque sea otro host o baje de https a http. Ninguna ruta de
+    la API redirige (los PDF se devuelven en la misma respuesta y el cambio de celda es un 421 con su propia lista de
+    hosts admitidos): una redirección es un proxy o una base_url equivocada, y llega como HTTPError con su status."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None
+
+
+# Opener propio (no el global de urllib.request.urlopen, que además toma lo que otro código haya instalado con
+# install_opener). Conserva los manejadores por defecto: proxy del entorno, HTTPS, errores HTTP.
+_opener = urllib.request.build_opener(_NoRedirect)
+_REDIRECT_STATUS = {301, 302, 303, 307, 308}
+_REDIRECT_MESSAGE = "La API respondió con una redirección (HTTP {status}) y el SDK no las sigue: revisá base_url (¿http en lugar de https?)"
+
 VERSION = "0.1.0"
 _RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504}
 # Estados reintentables tras los que el pedido pudo haberse procesado igual (408/425/429/503 se rechazan sin procesar).
@@ -231,9 +248,11 @@ class CalaSign:
             headers={"Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded", "User-Agent": self.user_agent},
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as res:
+            with _opener.open(req, timeout=self.timeout) as res:
                 body = json.loads(res.read() or b"{}")
         except urllib.error.HTTPError as e:
+            if e.code in _REDIRECT_STATUS:
+                raise CalaSignError(_REDIRECT_MESSAGE.format(status=e.code), e.code, "oauth_error") from None
             body = _error_body(e)
             raise CalaSignError(body.get("error_description", "No se pudo obtener el token OAuth"), e.code, body.get("error", "oauth_error")) from None
         except _NETWORK_ERRORS as e:
@@ -317,7 +336,7 @@ class CalaSign:
                 req_headers["Content-Type"] = "application/json"
             req = urllib.request.Request(base + path + qs, data=data, method=method, headers=req_headers)
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as res:
+                with _opener.open(req, timeout=self.timeout) as res:
                     payload = res.read()
                     if raw:
                         return (payload, res.headers) if with_headers else payload
@@ -330,6 +349,10 @@ class CalaSign:
                     raise CalaSignError("La respuesta de la API no es JSON válido", status, "invalid_response", None, request_id, idempotency_key) from None
             except urllib.error.HTTPError as e:
                 status = e.code
+                if status in _REDIRECT_STATUS:
+                    # El destino (Location) no va en el mensaje: lo eligió quien respondió.
+                    request_id = e.headers.get("X-Request-Id") if e.headers else None
+                    raise CalaSignError(_REDIRECT_MESSAGE.format(status=status), status, "unexpected_redirect", None, request_id, idempotency_key) from None
                 body = _error_body(e)
                 if status == 401 and self._oauth and not refreshed:
                     refreshed = True

@@ -39,14 +39,50 @@ export function detectPkcs11Modules(platform: NodeJS.Platform = process.platform
 // DigestInfo DER de SHA-256 (RFC 8017 §9.2).
 const SHA256_DIGEST_INFO = Buffer.from("3031300d060960864801650304020105000420", "hex");
 
-/** Carga pkcs11js: del node_modules del paquete o, en el binario autocontenido, de la carpeta del ejecutable. */
-function loadPkcs11js(): any {
-  const tries = [import.meta.url, join(dirname(process.execPath), "noop.js")];
-  for (const base of tries) {
+/** Dónde corre el Firmador: dentro del binario autocontenido (Node SEA) o con Node sobre el código (desarrollo, tests). */
+export interface Pkcs11Runtime {
+  sea: boolean;
+  execPath: string;
+}
+
+function currentRuntime(): Pkcs11Runtime {
+  let sea = false;
+  try {
+    sea = Boolean(createRequire(import.meta.url)("node:sea").isSea());
+  } catch {
+    // Node sin node:sea no puede ser el binario autocontenido (se arma con Node 22)
+  }
+  return { sea, execPath: process.execPath };
+}
+
+/**
+ * Ruta del archivo de pkcs11js que se va a cargar, o null si no está.
+ *
+ * En el binario autocontenido sólo vale la copia que se distribuye junto al ejecutable (`node_modules/pkcs11js` en su
+ * carpeta), por ruta absoluta. Con el nombre pelado, la resolución de Node sube por todas las carpetas de arriba
+ * (`/home/node_modules`, `C:\node_modules`), más `NODE_PATH` y `~/.node_modules`: otro usuario de la máquina que
+ * plantara ahí un `pkcs11js` ejecutaba código como quien abre el Firmador. pkcs11js sólo carga su binario por ruta
+ * relativa, así que nada más se resuelve por nombre.
+ *
+ * En desarrollo y en los tests (Node sobre el código del repo) es la dependencia del paquete, por la resolución normal.
+ */
+export function resolvePkcs11js(rt: Pkcs11Runtime = currentRuntime()): string | null {
+  try {
+    if (rt.sea) return createRequire(rt.execPath).resolve(join(dirname(rt.execPath), "node_modules", "pkcs11js"));
+    return createRequire(import.meta.url).resolve("pkcs11js");
+  } catch {
+    return null;
+  }
+}
+
+/** Carga pkcs11js desde la ruta de resolvePkcs11js. */
+export function loadPkcs11js(rt: Pkcs11Runtime = currentRuntime()): any {
+  const file = resolvePkcs11js(rt);
+  if (file) {
     try {
-      return createRequire(base)("pkcs11js");
+      return createRequire(file)(file);
     } catch {
-      // siguiente
+      // está pero no carga (compilado para otra plataforma): el mismo mensaje
     }
   }
   throw new Error("Falta el componente PKCS#11 (pkcs11js). Reinstalá el Firmador o usá el almacén de Windows / un archivo .p12.");

@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash, verify as cryptoVerify, X509Certificate } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import forge from "node-forge";
+import { loadPkcs11js, resolvePkcs11js } from "../src/sources/pkcs11";
 import {
   CertsignClient,
   apiHostTrusted,
@@ -499,5 +501,37 @@ describe("la revisión preparada solo agrega la firma (assertOnlySignatureAdded)
     page.node.set(PDFName.of("Annots"), u.context.obj([note]));
     u.touch(page.ref);
     await expect(assertOnlySignatureAdded(working, await prep(u.serialize()))).rejects.toThrow(/No se firma/);
+  });
+});
+
+// Auditoría (28-Nov-2026): el binario autocontenido cargaba pkcs11js (módulo nativo) con la resolución de Node, que
+// sube por todas las carpetas de arriba del ejecutable (/home/node_modules, C:\node_modules): otro usuario de la
+// máquina que plantara ahí el módulo ejecutaba código como quien abre el Firmador.
+describe("de dónde se carga pkcs11js", () => {
+  const plantar = (dir: string, marca: string) => {
+    mkdirSync(join(dir, "node_modules", "pkcs11js"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "pkcs11js", "index.js"), `module.exports = { marca: ${JSON.stringify(marca)} };`);
+  };
+
+  it("binario autocontenido: sólo de node_modules junto al ejecutable, nunca de una carpeta de más arriba", () => {
+    const raiz = mkdtempSync(join(tmpdir(), "firmador-pkcs11-"));
+    const descargas = join(raiz, "home", "ana", "Descargas");
+    mkdirSync(descargas, { recursive: true });
+    const exe = join(descargas, "calasign-firmador-linux-x64");
+    // Plantado por otro usuario dos carpetas más arriba: la resolución de Node lo encontraba.
+    plantar(join(raiz, "home"), "ajeno");
+    expect(resolvePkcs11js({ sea: true, execPath: exe })).toBeNull();
+    expect(() => loadPkcs11js({ sea: true, execPath: exe })).toThrow(/Falta el componente PKCS#11/);
+    // El que se distribuye con el Firmador, junto al ejecutable, sí se carga (y gana).
+    plantar(descargas, "propio");
+    expect(resolvePkcs11js({ sea: true, execPath: exe })).toBe(join(descargas, "node_modules", "pkcs11js", "index.js"));
+    expect(loadPkcs11js({ sea: true, execPath: exe })).toEqual({ marca: "propio" });
+  });
+
+  it("desarrollo y tests: la dependencia del paquete, por la resolución normal", () => {
+    const real = realpathSync(fileURLToPath(new URL("../node_modules/pkcs11js/index.js", import.meta.url)));
+    expect(resolvePkcs11js({ sea: false, execPath: process.execPath })).toBe(real);
+    // Sin argumentos detecta que no corre dentro de un binario autocontenido.
+    expect(resolvePkcs11js()).toBe(real);
   });
 });

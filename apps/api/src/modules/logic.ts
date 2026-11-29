@@ -32,18 +32,26 @@ import { uuidv7 } from "../lib/util";
 export function validateLogic(fields: LogicField[]) {
   const byId = new Map(fields.map((f) => [f.id, f]));
   const numberLabels = new Map<string, LogicField>();
+  // Etiquetas que cita alguna fórmula, calculadas una sola vez y recién cuando hay una etiqueta repetida: recorrer
+  // todas las fórmulas por cada repetida era cuadrático (500 campos, 8 s con el sobre bloqueado).
+  let cited: Set<string> | null = null;
+  const citedLabels = () => {
+    if (cited) return cited;
+    cited = new Set<string>();
+    for (const x of fields) {
+      if (!x.formula) continue;
+      try {
+        for (const r of formulaRefs(x.formula)) cited.add(r.trim().toLowerCase());
+      } catch {
+        // Una fórmula mal formada no corta acá con un 500: la informa el recorrido de abajo (400 invalid_formula).
+      }
+    }
+    return cited;
+  };
   for (const f of fields) {
     if (f.type !== "number" || !f.label) continue;
     const k = f.label.trim().toLowerCase();
-    // Una fórmula mal formada no corta acá con un 500: la informa el recorrido de abajo (400 invalid_formula).
-    const refsOf = (src: string) => {
-      try {
-        return formulaRefs(src);
-      } catch {
-        return [];
-      }
-    };
-    if (numberLabels.has(k) && fields.some((x) => x.formula && refsOf(x.formula).some((r) => r.trim().toLowerCase() === k))) {
+    if (numberLabels.has(k) && citedLabels().has(k)) {
       throw badRequest("invalid_formula", `Hay dos campos número con la etiqueta "${f.label}" y una fórmula la usa`);
     }
     numberLabels.set(k, f);

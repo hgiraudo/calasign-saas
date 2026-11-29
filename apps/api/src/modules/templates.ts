@@ -744,12 +744,23 @@ export function planFromTemplate(l: LoadedTemplate, input: FromTemplateInput): T
   // etiqueta que un texto hacían fallar el pedido. Error solo si ninguno lo acepta.
   const prefill = new Map<string, string>();
   const prefillKey = new Map<string, string>();
+  // Campos por id y por etiqueta, armados una vez: buscarlos por cada clave del prellenado era claves × campos (50.000
+  // claves contra 500 campos, 3 s).
+  const fieldById = new Map(tpl.fields.map((f) => [f.id, f]));
+  const fieldsByLabel = new Map<string, TemplateField[]>();
+  for (const f of tpl.fields) {
+    if (!f.label) continue;
+    const key = normLabel(f.label);
+    const list = fieldsByLabel.get(key);
+    if (list) list.push(f);
+    else fieldsByLabel.set(key, [f]);
+  }
   for (const [k, v] of Object.entries(input.prefill ?? {})) {
-    const byId = tpl.fields.find((f) => f.id === k);
+    const byId = fieldById.get(k);
     let matches: TemplateField[];
     if (byId) matches = [byId];
     else {
-      const sameLabel = tpl.fields.filter((f) => f.label && normLabel(f.label) === normLabel(k));
+      const sameLabel = fieldsByLabel.get(normLabel(k)) ?? [];
       if (sameLabel.length === 0) throw badRequest("unknown_prefill", `No hay ningún campo "${k}" en la plantilla`);
       matches = sameLabel.filter(isPrefillable);
       if (matches.length === 0) {

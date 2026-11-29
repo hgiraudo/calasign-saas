@@ -183,6 +183,9 @@ const ATTR_ALIASES: Record<string, keyof BulkRowInput["recipients"][number]> = {
   documento: "idDocumentNumber",
 };
 
+/** Columnas que se aceptan en el CSV de un envío masivo (una plantilla real usa unas pocas decenas). */
+export const BULK_MAX_COLUMNS = 500;
+
 /** Convierte las filas de un CSV en filas de envío. Las columnas se interpretan contra los roles de la plantilla. */
 export function csvToRows(
   text: string,
@@ -198,6 +201,11 @@ export function csvToRows(
     throw e;
   }
   if (table.length === 0) return { rows: [], columns: [], fileErrors: ["El CSV está vacío"] };
+  // Tope de columnas: cada fila se recorre contra todas (un encabezado de un millón de comas con 100 filas bloqueaba
+  // el hilo casi 3 s; con el archivo máximo, minutos).
+  if (table[0].length > BULK_MAX_COLUMNS) {
+    return { rows: [], columns: [], fileErrors: [`El CSV tiene ${table[0].length} columnas: el máximo es ${BULK_MAX_COLUMNS}`] };
+  }
   // Sin el apóstrofo que agrega una planilla (o csvCell en el modelo) para que un encabezado no se lea como fórmula.
   const header = table[0].map((h) => h.trim().replace(/^'/, "").trim());
   if (table.length - 1 > BULK_MAX_ROWS) return { rows: [], columns: header, fileErrors: [], tooManyRows: true };

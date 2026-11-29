@@ -873,7 +873,11 @@ export async function attachSigned(c: CrmConn, objectType: CrmObjectType, id: st
 /** Busca un registro del ERP por número de identificación (NIT, cédula, CPF/CNPJ). */
 export async function findByIdentification(c: CrmConn, objectType: CrmObjectType, identification: string): Promise<string | null> {
   if (c.provider === "totvs") return totvsFindCustomer(c, objectType, identification);
-  const q = encodeURIComponent(identification.replace(/[^0-9A-Za-z-]/g, ""));
+  const clean = identification.replace(/[^0-9A-Za-z-]/g, "");
+  // Sin letras ni números («...», «—») no hay nada que buscar: con el filtro vacío el ERP devuelve su lista y el
+  // contrato quedaba vinculado al primer cliente (TOTVS ya cortaba acá).
+  if (!/[0-9A-Za-z]/.test(clean)) return null;
+  const q = encodeURIComponent(clean);
   if (c.provider === "siigo") {
     const r = await crmFetch(c, { path: `/v1/customers?identification=${q}` });
     return r?.results?.[0]?.id ? String(r.results[0].id) : null;

@@ -18,7 +18,7 @@ import type { ConnectorObjectType, ConnectorProvider, ConnectorRecordSummary, Cr
 import { config } from "../../config";
 import { BodyTooLargeError, MAX_API_RESPONSE_BYTES, readCapped, readCappedJson } from "../../lib/http-body";
 import type { Db } from "../../infra/db";
-import { decrypt, encrypt } from "../../lib/util";
+import { decrypt, encrypt, isEmailShaped } from "../../lib/util";
 
 const env = process.env;
 const trim = (u: string) => u.replace(/\/$/, "");
@@ -242,7 +242,7 @@ export function normalizeCredentials(
       const region = String(raw.region ?? "na1").trim() || "na1";
       if (!IRONCLAD_HOSTS[region]) throw new ConnectorError("region: na1, eu1 o demo", 400);
       const userEmail = String(raw.userEmail ?? "").trim();
-      if (userEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(userEmail)) throw new ConnectorError("userEmail inválido", 400);
+      if (userEmail && !isEmailShaped(userEmail)) throw new ConnectorError("userEmail inválido", 400);
       return { creds: { apiToken: need("apiToken", 8) }, config: { region, userEmail: userEmail || null } };
     }
     case "juro":
@@ -389,14 +389,13 @@ const get = async (c: Conn, path: string) => (await cFetch(c, { path })).data;
 // ───────────────────────────── Utilidades de normalización ─────────────────────────────
 
 const str = (v: unknown) => (v === undefined || v === null || v === "" ? null : String(v));
-const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 /** Personas de un registro de CLM: pares xxxName / xxxEmail (counterpartySignerName + counterpartySignerEmail). */
 export function peopleFromAttributes(attrs: Record<string, unknown>): CrmRecord["contacts"] {
   const out: CrmRecord["contacts"] = [];
   for (const [k, v] of Object.entries(attrs)) {
     const email = typeof v === "string" ? v.trim() : typeof v === "object" && v && "email" in (v as any) ? String((v as any).email) : "";
-    if (!/email$/i.test(k) || !EMAIL.test(email)) continue;
+    if (!/email$/i.test(k) || !isEmailShaped(email)) continue;
     const prefix = k.replace(/email$/i, "");
     const nameVal = attrs[`${prefix}Name`] ?? attrs[`${prefix}name`] ?? (typeof v === "object" && v ? (v as any).name : null);
     out.push({ id: k, name: str(nameVal) ?? email, email, phone: null, role: prefix || null, primary: false });

@@ -657,6 +657,9 @@ function decimalSep(locale: string): "." | "," {
   return /^en\b/i.test(locale) ? "." : ",";
 }
 
+/** Largo máximo de un texto que se intenta leer como número (parseLocaleNumber). */
+const MAX_NUMBER_CHARS = 200;
+
 /**
  * Número escrito por una persona ("1.500", "2,500", "US$ 1.234,56") según el idioma de la plantilla. Con un solo
  * separador seguido de exactamente 3 cifras ("1.500", "2,500") decide el idioma: en es/pt el punto agrupa miles y la
@@ -667,7 +670,9 @@ function decimalSep(locale: string): "." | "," {
 export function parseLocaleNumber(v: unknown, locale = "es"): number | null {
   if (typeof v === "number") return Number.isFinite(v) ? v : null;
   if (typeof v === "boolean") return v ? 1 : 0;
-  if (typeof v !== "string" || !v.trim()) return null;
+  // Un número escrito por una persona no pasa de unas decenas de caracteres. Sin tope, los regex de abajo corrían
+  // sobre un valor de cualquier largo (80.000 dígitos y un «-» bloqueaban el hilo 8 s).
+  if (typeof v !== "string" || v.length > MAX_NUMBER_CHARS || !v.trim()) return null;
   let s = v.trim().replace(/[^\d,.-]/g, "");
   // Sin dígitos no es un número ("a convenir", "-"): Number("") daría 0 y el contrato diría "US$ 0,00".
   if (!/\d/.test(s)) return null;
@@ -693,7 +698,7 @@ export function parseLocaleNumber(v: unknown, locale = "es"): number | null {
       s = sep === dec ? `${parts[0]}.${parts[1]}` : parts.join("");
     } else s = `${parts[0]}.${parts[1]}`;
   }
-  if (!/^-?\d*\.?\d+$|^-?\d+\.?$/.test(s)) return null;
+  if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(s)) return null;
   const n = Number(s);
   return Number.isFinite(n) ? n : null;
 }

@@ -51,6 +51,9 @@ export function roleFromLine(text: string): string | null {
   return role.length >= 3 ? role : null;
 }
 
+/** Largo máximo de la línea que se mira como rótulo de un campo (un rótulo real es mucho más corto). */
+const MAX_LABEL_CHARS = 200;
+
 /** Sugerencias por palabras clave + espacio en blanco para completar. */
 export function heuristicFieldSuggestions(doc: DocText): RawSuggestion[] {
   const out: RawSuggestion[] = [];
@@ -64,7 +67,9 @@ export function heuristicFieldSuggestions(doc: DocText): RawSuggestion[] {
       // Línea en blanco ("______") con el rótulo en la línea de abajo (típico bloque de firma).
       const below = page.lines[i + 1];
       const onlyBlank = hasBlank && n.replace(/[_.\-\s]/g, "").length === 0;
-      const labelText = onlyBlank && below ? below.text : line.text;
+      // El rótulo de abajo, con el mismo tope que la línea: sin él, los regex de más abajo corrían sobre una línea de
+      // cualquier largo (el recorte del final era cuadrático: 50.000 «:» bloqueaban el hilo casi 4 s).
+      const labelText = (onlyBlank && below ? below.text : line.text).slice(0, MAX_LABEL_CHARS);
       const ln = norm(labelText);
       for (const k of KEYWORDS) {
         if (!k.re.test(ln)) continue;
@@ -439,9 +444,12 @@ export function mockMetadata(docs: DocText[]): { metadata: ContractMetadata; con
 
   const amounts: ContractMetadata["amounts"] = [];
   for (const l of lines) {
-    for (const m of l.text.matchAll(
-      /((?:US\$|U\$S|R\$|RD\$|S\/|\$|€|L\.|\b(?:USD|COP|BRL|DOP|HNL|PEN|EUR)\b)\s?[\d.,]*\d|[\d.,]*\d\s?(?:USD|COP|BRL|DOP|HNL|PEN|EUR|d[oó]lares|reais|lempiras|soles|euros))/gi,
-    )) {
+    // Línea acotada: el regex es cuadrático sobre una corrida larga de dígitos (50.000 eran 8 s).
+    for (const m of l.text
+      .slice(0, 2000)
+      .matchAll(
+        /((?:US\$|U\$S|R\$|RD\$|S\/|\$|€|L\.|\b(?:USD|COP|BRL|DOP|HNL|PEN|EUR)\b)\s?[\d.,]{0,30}\d|[\d.,]{0,30}\d\s?(?:USD|COP|BRL|DOP|HNL|PEN|EUR|d[oó]lares|reais|lempiras|soles|euros))/gi,
+      )) {
       const value = parseAmount(m[1]);
       if (value === null || value === 0) continue;
       const cur = CURRENCIES.find(([re]) => re.test(m[1]) || re.test(l.text));

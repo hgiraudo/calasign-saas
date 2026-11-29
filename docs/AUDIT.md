@@ -2,19 +2,51 @@
 
 > Rama `refactor/auditoria-20261128`, creada desde `main` en `70187ce` el 28-Nov-2026, en un worktree propio
 > (`~/cala/calasign-auditoria`: el checkout principal lo usan otras sesiones y los timers de QA y mantenimiento).
-> Este documento acumula todo lo que encuentre la auditoría. Estado: **Fases 0 (inventario) y 1 (código muerto)
-> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; 3, firma y evidencia; 4, `packages/pdf`; 5, cobro y webhooks; 6, acuerdos, MCP, CRM, conectores e IA; y 7, el resto de la API: `apps/api` está completa, faltan los otros paquetes, la web, las integraciones y los scripts). Los bloqueos y caídas de los bloques 1 a 4 ya se llevaron a `main` aparte (F2-1, F2-2, F2-11 a F2-15, F2-23, F2-34 a F2-43); las fases 3 a 7 todavía no empezaron.
+> Estado: **auditoría terminada** (fases 0 a 7). Los bloqueos y caídas de los primeros bloques ya se llevaron a
+> `main` aparte (F2-1, F2-2, F2-11 a F2-15, F2-23, F2-34 a F2-43); todo lo demás está sólo en esta rama.
 >
 > No reemplaza a los documentos que ya existen: la arquitectura está en [`ARQUITECTURA.md`](ARQUITECTURA.md), las
 > reglas en [`estandares/`](estandares/README.md) y el pentest interno anterior en
 > [`estandares/seguridad-y-cumplimiento.md` §5.3](estandares/seguridad-y-cumplimiento.md). Acá va el mapa medido hoy y
 > los hallazgos de esta pasada.
 
+## Resumen
+
+Se revisó el repo entero por riesgo: `apps/api` y los paquetes, línea por línea; la web, completa en sus páginas
+públicas y del firmante y por búsqueda dirigida en el resto de la consola (§2.9 dice qué quedó sin leer). Salieron
+**101 hallazgos**:
+
+| Severidad | Total | Corregidos | Requieren decisión | No corregidos |
+|---|---|---|---|---|
+| crítico | 1 | 1 | 0 | 0 |
+| alto | 15 | 13 | 2 | 0 |
+| medio | 28 | 21 | 7 | 0 |
+| bajo | 55 | 37 | 7 | 11 |
+| informativo | 2 | 0 | 0 | 2 |
+| **total** | **101** | **72** | **16** | **13** |
+
+- **Lo más grave ya está corregido.** El crítico era un PDF de 713 bytes que tumbaba el proceso (F2-34). De los 15
+  altos, 13 están corregidos: casi todos son entradas chicas (un correo, un número, un CSV, un XML, una plantilla, un
+  `.p12`) que bloqueaban la API segundos o minutos, varios sin sesión; más una respuesta OCSP forjada que tapaba una
+  revocación (F2-35).
+- **Dos altos necesitan tu decisión**: el detector de cambios posteriores a una firma tiene tres huecos (F2-44, D-14)
+  y el mantenimiento automático sube a `main` y despliega sin revisión humana (F2-93, D-18).
+- **Sin secretos en el historial**: nada que rotar (§2.13).
+- **Pentest** (§2.15): DAST activo contra la API efímera local, sin alertas de riesgo alto.
+- **Verificación**: cada bloque cerró con `./scripts/qa.sh` en verde; el estado final está en §1.
+- **Cambios de comportamiento**: cada bloque lista los suyos al pie de su tabla «Corregido». Los que más se notan son
+  los rechazos nuevos (PNG animados, CSV con más de 500 columnas, formularios con campos multilínea enormes, XML con
+  más de 16 referencias) y los topes de envío de §2.10, cuyos números eligió el auditor (D-17).
+
+La lista completa ordenada por severidad está en [§2.0](#20-todos-los-hallazgos-por-severidad); lo que espera una
+decisión, en [§3](#3-requiere-decisión).
+
 ## Índice
 
 - [0. Inventario](#0-inventario)
 - [1. Línea base](#1-línea-base)
 - [2. Hallazgos](#2-hallazgos)
+  - [2.0 Todos los hallazgos, por severidad](#20-todos-los-hallazgos-por-severidad)
   - [2.1 Fase 1: código muerto](#21-fase-1-código-muerto)
   - [2.2 Fase 2, bloque 1: infra y lib](#22-fase-2-bloque-1-appsapisrcinfra-y-appsapisrclib)
   - [2.3 Fase 2, bloque 2: acceso, sesiones e identidad](#23-fase-2-bloque-2-acceso-sesiones-e-identidad)
@@ -23,6 +55,13 @@
   - [2.6 Fase 2, bloque 5: cobro y webhooks](#26-fase-2-bloque-5-cobro-y-webhooks)
   - [2.7 Fase 2, bloque 6: acuerdos, MCP, CRM, conectores, IA y formularios web](#27-fase-2-bloque-6-acuerdos-mcp-crm-conectores-ia-y-formularios-web)
   - [2.8 Fase 2, bloque 7: resto de la API](#28-fase-2-bloque-7-resto-de-la-api)
+  - [2.9 Fase 2, bloque 8: paquetes, SDKs, web, integraciones, infraestructura y scripts](#29-fase-2-bloque-8-paquetes-sdks-web-integraciones-infraestructura-y-scripts)
+  - [2.10 Segunda pasada: hallazgos que habían quedado «no corregidos»](#210-segunda-pasada-hallazgos-que-habían-quedado-no-corregidos)
+  - [2.11 Fase 3: lógica duplicada](#211-fase-3-lógica-duplicada)
+  - [2.12 Fase 4: bugs](#212-fase-4-bugs)
+  - [2.13 Fase 5: seguridad](#213-fase-5-seguridad)
+  - [2.14 Fase 6: calidad](#214-fase-6-calidad)
+  - [2.15 Fase 7: pentest](#215-fase-7-pentest)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -210,6 +249,7 @@ Corrida de `./scripts/qa.sh --e2e` sobre `70187ce` en el worktree de la auditor�
 |---|---|---|
 | Línea base, 28-Nov-2026 12:58 | `70187ce` | **Verde en 1.082 s.** Typecheck de los 8 proyectos, Prettier, ESLint, trinquete, códigos de error, `pnpm audit`, SAST (Semgrep y gitleaks), Vitest de pdf, xades, firmador, sdk-node y api, integraciones, las 23 suites e2e, los dos SDKs contra la API, build de la web y Playwright |
 | Después de la Fase 1, 28-Nov-2026 13:19 | borrados de §2.1 | **Verde en 1.038 s**, los mismos pasos. Vitest: api 1.382 tests en 124 archivos, pdf 202, firmador 29, xades 12, sdk-node 42 (4 salteados, los que piden red); Playwright 25 |
+| Estado final de la rama, 28-Nov-2026 23:38 | todos los fixes de §2 | **Verde en 1.051 s**, los mismos pasos. Vitest: api 1.435 tests, pdf 237, firmador 31, xades 20, sdk-node 44 (4 salteados); las 23 suites e2e, los dos SDKs contra la API y Playwright. Mutation testing (corrido antes de los tres últimos arreglos): api 95,82 (piso 95), pdf 38,93 (piso 38), sdk 97,47 (piso 96). DAST activo local: sin alertas de riesgo alto |
 
 El trinquete en la línea base: 1.163 `any`, 109 `catch` vacíos, 2 `console` en la API, 1 `TODO` sin fecha, 0
 `@ts-ignore`. No hay cobertura medida (ver D-7).
@@ -220,6 +260,116 @@ El trinquete en la línea base: 1.163 `any`, 109 `catch` vacíos, 2 `console` en
 
 Formato de cada fila: `archivo:línea` · severidad (crítico, alto, medio, bajo) · qué pasa · fix aplicado o
 recomendado · test que lo reproduce. Las líneas son las de `70187ce`.
+
+### 2.0 Todos los hallazgos, por severidad
+
+Dentro de cada severidad van primero los que esperan una decisión, después los no corregidos y al final los
+corregidos. El detalle de cada uno (escenario, fix, test) está en la sección de su bloque. Lo marcado «2.ª pasada»
+figuraba como no corregido en su bloque y se corrigió después (§2.10).
+
+| # | Severidad | Estado | Dónde | Qué | Detalle |
+|---|---|---|---|---|---|
+| F2-34 | **crítico** | corregido | `inspect.ts:108` (carga con pdf-lib), `revisions.ts:845-858` (`readXrefStream`) | Un PDF de 713 bytes tumbaba el proceso | §2.5 |
+| F2-44 | **alto** | requiere decisión (D-14) | `revisions.ts:1063-1064`, `:1011`, `:962-967`, `:1072-1074` | Tres formas de modificar un PDF después de una firma que el detector da por inocuas | §2.5 |
+| F2-93 | **alto** | requiere decisión (D-18) | `scripts/mantenimiento.sh:103-110,135,141,149,157`, `scripts/mantenimiento/prompt.md` | El mantenimiento automático sube a `origin/main` y despliega sin revisión humana, y el control que lo valida corre código que el propio agente pudo cambiar | §2.9 |
+| F2-1 | **alto** | corregido | `lib/redact.ts:74-79` (`maskEmails`) y `notifications/outbound.ts:74-80` (`scrubPii`) | Bloqueo del proceso sin autenticación | §2.2 |
+| F2-11 | **alto** | corregido | `identity/sso.ts:425,464` (correo que manda el IdP), `identity/scim.ts:659` (alta SCIM), `agreements/workflows.ts:732,1704` | Bloqueo del proceso con un correo armado | §2.3 |
+| F2-23 | **alto** | corregido | `custody.ts:26-35` (`parseP12`, `POST /v1/certificates`) | Un `.p12` de 1,4 KB bloqueaba la API más de una hora | §2.4 |
+| F2-35 | **alto** | corregido | `pki.ts:300` (`statusFromOcsp`) | Un OCSP «good» forjado tapaba una revocación | §2.5 |
+| F2-36 | **alto** | corregido | `validate.ts:390-398` | Bloqueo del validador público con un PDF sin firmas | §2.5 |
+| F2-37 | **alto** | corregido | `sanitize.ts:299` (`regenerateAppearances`) | Un campo de formulario multilínea largo bloqueaba la API | §2.5 |
+| F2-38 | **alto** | corregido | `images.ts:23-27` (`assertPngSize`) | Un PNG animado de 524 bytes ocupaba 1 GB y bloqueaba 5 s | §2.5 |
+| F2-39 | **alto** | corregido | `sanitize.ts:248,424` | Lo que ve el firmante no era lo que se sellaba (SEG-05) | §2.5 |
+| F2-66 | **alto** | corregido | `packages/shared/src/agreements-engine.ts:696` (`parseLocaleNumber`) | Un «número» de 80.000 caracteres bloqueaba la API 8 s; con 1 MB, unos 24 minutos (extrapolado) | §2.7 |
+| F2-72 | **alto** | corregido | `bulk.ts:219,257-262` (`csvToRows`) | Un CSV de envío masivo con un millón de columnas bloqueaba la API | §2.8 |
+| F2-73 | **alto** | corregido | `logic.ts:35-50` (`validateLogic`) | 500 campos número con la misma etiqueta y fórmulas largas eran 8,6 s | §2.8 |
+| F2-85 | **alto** | corregido | `packages/xades/src/index.ts:499-528` (`verifyXml`) | Verificar un XML con muchas referencias bloqueaba la API decenas de segundos | §2.9 |
+| F2-86 | **alto** | corregido | `packages/shared/src/agreements-engine.ts:510-592` (`renderTemplate`) | Una plantilla de 43 bytes bloqueaba la API 20 s | §2.9 |
+| F2-5 | medio | requiere decisión (D-9) | `infra/evidence.ts:30-40` | El hash de la cadena no cubre `actor_label` | §2.2 |
+| F2-16 | medio | requiere decisión (D-10) | `oauth.ts:554-665` (canje de código y de refresh) contra las revocaciones: `oauth.ts:128-130`, `:864-881`, `:972-992`, `teams.ts:1234-1243`, `auth.ts:294`, `sessions.ts:138`, `member-access.ts:72` | Una revocación no alcanza a los tokens que se están emitiendo en ese instante | §2.3 |
+| F2-17 | medio | requiere decisión (D-11) | `identity/providers.ts:148-157,259` con `identity/kyc.ts:186,404-415` | Abandonar la página del proveedor de identidad consume un intento del firmante | §2.3 |
+| F2-26 | medio | requiere decisión (D-12) | `jobs.ts:137-140,585` contra `envelopes.ts:460` | Un sobre que no se puede sellar queda en `finalizing` para siempre | §2.4 |
+| F2-45 | medio | requiere decisión (D-14) | `pki.ts:219,425` | Las CRL reales de más de ~50 KB no se pueden leer | §2.5 |
+| F2-57 | medio | requiere decisión (D-15) | `infra/queue.ts:225-238`, `worker.ts:30`, `webhooks.ts:38-41` | Una organización con webhooks lentos ocupa todos los workers | §2.6 |
+| F2-95 | medio | requiere decisión (D-18) | `integrations/claude-code/plugin/commands/send.md:3`, `status.md:3` | El plugin de Claude Code trae `curl` preautorizado y lee texto de PDFs y respuestas de la API con asuntos y nombres de terceros: una inyección de instrucciones en ese contenido podría… | §2.9 |
+| F2-12 | medio | corregido | `identity/sso.ts:810` (`GET /v1/auth/sso/start`, `login_hint`) | La misma expresión, **sin autenticación**: el tope es el de las cabeceras de Node (16 KB), unos 0,6 s de proceso bloqueado por pedido, con 30 pedidos por minuto por IP | §2.3 |
+| F2-13 | medio | corregido | `teams.ts:1302-1311` (`POST /v1/me/2fa/disable`) y `:1324-1330` (`POST /v1/me/2fa/recovery-codes`) | El código de la 2FA se podía probar sin cupo por cuenta | §2.3 |
+| F2-14 | medio | corregido | `identity/scim.ts:275-296` (`applyUserAttrs`) y `:218` (`assertVerifiedDomain`) | PATCH y PUT de un usuario SCIM cambiaban el correo sin validar el formato | §2.3 |
+| F2-40 | medio | corregido | `incremental.ts:185-188,202`, `finalize.ts:485-491` | Los textos del diccionario de firma iban sin escapar | §2.5 |
+| F2-41 | medio | corregido | `validate.ts:453-456` | Un sello de tiempo de documento firmado por cualquiera salía «De confianza» | §2.5 |
+| F2-42 | medio | corregido | `pki.ts:180,203` (`fetchOcsp`, `fetchCrl`) | Sin tope de URLs de OCSP y CRL por certificado | §2.5 |
+| F2-46 | medio | corregido (2.ª pasada) | `ltv.ts:91-102` | Al llevar un sello a B-LT, cualquier respuesta OCSP «successful» se incrusta sin verificar firma, serial ni estado, y el certificado se da por cubierto: no se prueba la CRL ni se informa… | §2.5, §2.10 |
+| F2-47 | medio | corregido (2.ª pasada) | `sanitize.ts:428-434` | Una anotación que no es un campo, marcada «no ver en pantalla» e «imprimir» (`/F 36`), sobrevive al saneamiento: el firmante no la ve y el PDF sellado impreso sí la muestra | §2.5, §2.10 |
+| F2-48 | medio | corregido (2.ª pasada) | `stream-budget.ts:78-88`, `text-budget.ts:57-63` | Un stream comprimido que termina en un bloque dañado no descuenta del tope de descompresión: 20 streams en 2,45 MB ocupan 6,9 s (medido por el revisor); con el máximo de subida serían… | §2.5, §2.10 |
+| F2-49 | medio | corregido (2.ª pasada) | `sanitize.ts:754-784` (`closeMarkedContent`) | El tope de 32 MB es por formulario y no por documento: un PDF de 3 KB con 6 formularios ocupa 8,9 s del worker de sellado (medido por el revisor) | §2.5, §2.10 |
+| F2-55 | medio | corregido | `experience.ts:213-215`, migración `0013` (`ON DELETE CASCADE`) | Una corrección que quitaba al pagador borraba el cobro ya pagado | §2.6 |
+| F2-62 | medio | corregido | `ai/heuristics.ts:65-81` | Detección de campos: un rótulo larguísimo bloqueaba el hilo | §2.7 |
+| F2-63 | medio | corregido | `connectors/providers.ts:392,399,245` | El regex de correo cuadrático seguía en los conectores de CLM | §2.7 |
+| F2-64 | medio | corregido | `crm/providers.ts:876-885` (`findByIdentification`) | Un número de documento sin letras ni números vinculaba el contrato a un cliente cualquiera del ERP | §2.7 |
+| F2-74 | medio | corregido | `templates.ts:747-767` (`planFromTemplate`) | El prellenado no tiene tope de claves y cada una recorría todos los campos dos veces: 50.000 claves (1,2 MB) contra una plantilla de 500 campos eran 3,2 s | §2.8 |
+| F2-75 | medio | corregido | `custom-domains.ts:443-447`, `white-label/routes.ts:686-692`, `data/sso-domains.ts:143-147` | Un «verificar» manual que fallaba mantenía verificado para siempre un dominio perdido | §2.8 |
+| F2-76 | medio | corregido | `white-label/routes.ts:731` | El alta de un dominio de correo generaba la clave DKIM (RSA de 2.048 bits) de forma sincrónica: unos 80 ms de hilo ocupado por pedido (hasta 330), para todas las organizaciones | §2.8 |
+| F2-78 | medio | corregido (2.ª pasada) | `experience.ts:928-954,373-375` | Reenviar la copia final y corregir canales no tienen espera ni tope | §2.8, §2.10 |
+| F2-79 | medio | corregido (2.ª pasada) | `signature-handoff.ts:201-218` | El pase de firma por SMS o WhatsApp no tiene tope por organización | §2.8, §2.10 |
+| F2-87 | medio | corregido | `packages/xades/src/index.ts:326,460,479,510` | El parser de XML escribía en el log el contenido del XML ajeno | §2.9 |
+| F2-91 | medio | corregido | `packages/firmador/src/sources/pkcs11.ts:43-50` | El Firmador cargaba un módulo nativo desde cualquier `node_modules` de las carpetas superiores | §2.9 |
+| F2-18 | bajo | requiere decisión (D-11) | `identity/kyc.ts:379,575,874` | Mientras el proveedor responde «en revisión», la consulta que hace la página del firmante cada 5 s renueva `updated_at`, y la verificación no vence nunca por tiempo mientras la pestaña… | §2.3 |
+| F2-27 | bajo | requiere decisión (D-12) | `evidence.ts:149-151` (`DELETE /v1/certificates/:id`) | Borrar un certificado de la organización le quita el sello de empresa a los sobres ya enviados que lo usaban, sin dejar un evento en la evidencia de esos sobres: se completan sin el… | §2.4 |
+| F2-28 | bajo | requiere decisión (D-12) | `attachments.ts:117-128` | Quitar un adjunto no deja evento: la línea de tiempo dice que el firmante subió un archivo con hash X, nada dice que lo quitó, y el PDF final no lo trae | §2.4 |
+| F2-33 | bajo | requiere decisión (D-13) | `retention.ts:213-233` | La pasada de archivos huérfanos corre en cada barrido (cada 30 s) y recorre `files` y `documents` enteras: `documents.file_id`, `template_documents.file_id`, `agreements.file_id` y… | §2.4 |
+| F2-69 | bajo | requiere decisión (D-16) | `agreements/retention.ts:103-106`, `negotiations.ts:574` | La purga de una negociación deja texto negociado | §2.7 |
+| F2-96 | bajo | requiere decisión (D-18) | `integrations/office/src/auth.js:14-17,46,70`, `integrations-static.ts:14-44` | El complemento de Office guarda un token de larga vida en `localStorage` del mismo origen que la consola, y sus páginas tienen una CSP más laxa | §2.9 |
+| F2-99 | bajo | requiere decisión (D-18) | `infra/dev/main.tf:34,157-165,232-240`, `packages/firmador/src/cli.ts:34,38` | Infraestructura de dev: el rol de la instancia (que usa la app) puede crear objetos en `backups/`, y un dump con fecha futura saldría como «el último»; `SECRET_KEY` queda en claro en el… | §2.9 |
+| F2-7 | bajo | no corregido | `infra/db.ts:83-96` | Dentro de `session()`, `tx()` abre la transacción en otra conexión del pool, no en la de la sesión | §2.2 |
+| F2-9 | bajo | no corregido | `infra/evidence.ts:40,54` con `lib/util.ts:128-138` | El hash se calcula con `canonicalJson(data)` y se guarda `JSON.stringify(data)` | §2.2 |
+| F2-20 | bajo | no corregido | `identity/sso.ts:477,532-534` | Dos ingresos SSO simultáneos del mismo usuario nuevo: el segundo choca con el índice único del correo y vuelve a la pantalla de ingreso con error | §2.3 |
+| F2-29 | bajo | no corregido | `jobs.ts:743-747`, `certsign.ts:301-304,821-825` | Si el `COMMIT` falla del lado del cliente después de que Postgres confirmó (conexión cortada), el `catch` borra el archivo recién subido aunque la fila ya lo referencia: un sobre… | §2.4 |
+| F2-30 | bajo | no corregido | `certsign.ts:745,768,826`, `jobs.ts:752`, `attachments.ts:29-36,110` | Archivos que se borran después del commit con el error tragado y sin anotarse para reintentar: si el borrado falla, queda para siempre una copia del documento (o del adjunto, que puede… | §2.4 |
+| F2-31 | bajo | no corregido | `envelopes.ts:173-181`, `envelope-oneshot.ts:346-347` | `Idempotency-Key`: si algo falla después de confirmar la creación del sobre (la lectura final del detalle), la clave se libera y el reintento crea y envía un segundo sobre, con… | §2.4 |
+| F2-94 | bajo | no corregido | `apps/web/src/lib/embed.ts:7,22,45`, `integrations/connectors/pipedrive/send.js:144` | El token de firma (modo embebido) y el JWT de Pipedrive se usan como nombre de clave en `sessionStorage` | §2.9 |
+| F2-97 | bajo | no corregido | `packages/shared/src/integrations.ts:106-246` (`wildcardOriginOk`) | La lista de sufijos públicos no cubre mercados propios: acepta `https://*.com.do`, `*.com.hn`, `*.gob.do`, `*.com.gt`, `*.co.cr` como orígenes para embeber | §2.9 |
+| F2-98 | bajo | no corregido | `packages/firmador/build/build-sea.mjs:29-45` | El build del Firmador descarga `node` sin verificar el checksum; es el binario que reciben los firmantes | §2.9 |
+| F2-100 | bajo | no corregido | `agreements-engine.ts:945-960` (`diffWords`) | Comparar dos versiones con 5.000 palabras distintas por lado ocupa 0,6 s | §2.9 |
+| F2-101 | bajo | no corregido | `packages/xades/src/index.ts`, `evidence.ts:195` | Residual de F2-85: un XML de 5,5 MB con una sola referencia cuesta unos 8 s (parseo y canonicalización de la librería) | §2.9 |
+| F2-2 | bajo | corregido | `lib/redact.ts:92-93` (`redactSegments`) | Copiaba todos los segmentos anteriores en cada vuelta: cuadrático en una ruta con miles de `/` (34 ms con 15 KB) | §2.2 |
+| F2-3 | bajo | corregido | `lib/util.ts:49-55` (`verifyPassword`) | Con un hash guardado con la clave vacía (`scrypt$N$r$p$sal$`), scrypt devolvía 0 bytes y comparar dos vacíos daba `true`: **cualquier contraseña verificaba**. Con partes faltantes o… | §2.2 |
+| F2-4 | bajo | corregido | `infra/cells.ts:99-110` (`parseCells`) | `DEFAULT_CELL` no se validaba y va literal al SQL de los barridos (`servedCellsSql`, línea 223) | §2.2 |
+| F2-6 | bajo | corregido (2.ª pasada) | `infra/db.ts:74-79` | Si el `ROLLBACK` falla, la conexión vuelve al pool sin descartarse y puede quedar con una transacción abortada | §2.2, §2.10 |
+| F2-8 | bajo | corregido (2.ª pasada) | `infra/storage.ts:173-180` | El borrado definitivo en S3 lista las versiones una sola vez e ignora `IsTruncated`: con más de 1.000 versiones bajo el prefijo quedarían sin borrar | §2.2, §2.10 |
+| F2-15 | bajo | corregido | `identity/scim.ts:846,854` (PATCH de grupo) | El nombre del grupo se guardaba con `String(valor)` sin validar: `null` quedaba como «null», un objeto como «[object Object]», y vacío como vacío | §2.3 |
+| F2-19 | bajo | corregido (2.ª pasada) | `teams.ts:531-566` (invitar) | Si el envío del correo falla, la ruta responde 500 después de haber revocado la invitación anterior y creado la nueva: el link viejo ya no sirve, nadie tiene el nuevo y la auditoría no… | §2.3, §2.10 |
+| F2-21 | bajo | corregido (2.ª pasada) | `identity/scim.ts:44-45` (filtro SCIM) | El filtro, ya con tope de 512 caracteres, cuesta unos 60 ms de proceso por pedido con 512 espacios | §2.3, §2.10 |
+| F2-24 | bajo | corregido | `download-evidence.ts:38-48` | Una descarga explícita del firmante en un sobre **rechazado** agregaba `document.downloaded` a la evidencia, después de `recipient.declined` | §2.4 |
+| F2-25 | bajo | corregido | `jobs.ts:762` (`finalizeGaveUp`) | El mensaje de error de una finalización fallida iba crudo a `envelope_events.data.error`, que no se puede editar y que la organización ve en la actividad del sobre | §2.4 |
+| F2-32 | bajo | corregido (2.ª pasada) | `jobs.ts:137-140` | Si el worker muere justo después de registrar un `InvalidPdfError`, el reintento agrega un segundo `envelope.finalize_failed` y manda un segundo correo | §2.4, §2.10 |
+| F2-43 | bajo | corregido | `sanitize.ts:218,224,860` | `push(...arreglo)` con un arreglo de más de ~125.000 elementos tira `RangeError`, que no es un error tipado: un PDF con un `/Annots` o cualquier arreglo de ese tamaño daba 500 | §2.5 |
+| F2-50 | bajo | corregido (2.ª pasada) | `validate.ts:125-142,155`, `:516-519` | El validador no marca como débil una firma RSA-PSS con SHA-1 (el hash va en los parámetros) ni mira el uso de clave del firmante: una firma hecha con el certificado de una TSA sale de… | §2.5, §2.10 |
+| F2-51 | bajo | corregido (2.ª pasada) | `sanitize.ts` (`stripActiveContent`) | Residuos que pdf.js no ejecuta: `/Names /AlternatePresentations` y `/Renditions`, enlaces `javascript:` y `file:`, `/PA` con Launch, `/URI /Base` | §2.5, §2.10 |
+| F2-52 | bajo | corregido | `webhooks.ts:211` (`postToCustomerUrl`) | Un byte NUL en la respuesta del receptor hacía fallar el guardado de la respuesta (Postgres no lo acepta) después de que el webhook había salido bien: la entrega se repetía hasta 8 veces… | §2.6 |
+| F2-53 | bajo | corregido | `notify-integrations.ts:209-213,225`, `webhooks.ts:989` | Tres consultas con `WHERE id = $1` sin `tenant_id` | §2.6 |
+| F2-54 | bajo | corregido | `webhooks.ts:518-520` | El chequeo de permisos de las integraciones se marcaba hecho antes de hacerlo: si la consulta fallaba, durante 60 s ese proceso seguía entregando a una integración que había perdido permisos | §2.6 |
+| F2-56 | bajo | corregido | `billing/providers.ts:104,158,249,324` | Un 200 del proveedor que no es JSON (un proxy, una página de mantenimiento) se tomaba como un checkout creado sin id ni URL: el cobro quedaba «con checkout creado» y el firmante recibía… | §2.6 |
+| F2-58 | bajo | corregido | `webhooks.ts:779`, `notify-integrations.ts:156,248` | En las entregas de webhooks y en la prueba de un aviso a canales, el error «resuelve a una dirección interna» se distinguía del de un nombre inexistente: quien administra webhooks podía… | §2.6 |
+| F2-59 | bajo | corregido | `payments.ts:707,763`, `subscriptions.ts:255,283,298,349` | El mensaje crudo del proveedor de pagos llegaba al cliente, también al firmante sin sesión: podía traer detalle de la cuenta de la plataforma o el nombre de una variable de entorno… | §2.6 |
+| F2-60 | bajo | corregido | `payments.ts:299-332,691-698` | Una sesión de Stripe que la cuenta ya no conoce (404, p | §2.6 |
+| F2-61 | bajo | corregido (2.ª pasada) | `webhooks.ts:160,177` y quienes lo usan (`crm/index.ts:766`, `agreements/workflows.ts:864`, descarga de documentos por URL) | Lo que quedó de F2-58. El mismo mensaje «resuelve a una dirección interna» sigue llegando al cliente en el CRM, los pasos HTTP de workflows y la descarga de documentos por URL, donde… | §2.6, §2.10 |
+| F2-65 | bajo | corregido | `ai/heuristics.ts:443` (`mockMetadata`) | El regex de montos del proveedor de IA simulado era cuadrático sobre una corrida de dígitos (50.000: 8 s) | §2.7 |
+| F2-67 | bajo | corregido | `mcp/index.ts:736-751` | Si fallaba la auditoría del link de descarga que crea un agente, el link quedaba creado sin registro y sin una línea en el log | §2.7 |
+| F2-68 | bajo | corregido | `webforms.ts:462-465` | Un `UPDATE` de formularios web con `WHERE id = $1` sin `tenant_id` (no explotable: el id sale de una fila ya filtrada) | §2.7 |
+| F2-70 | bajo | corregido (2.ª pasada) | `negotiations.ts:994-996` | Una cláusula propuesta por la contraparte puede traer variables (`{{interno.margen}}`) o marcas de firma: si el remitente la acepta, el documento muestra datos que la plantilla no… | §2.7, §2.10 |
+| F2-71 | bajo | corregido (2.ª pasada) | `mcp/index.ts:1025-1030` | `/mcp` lee y parsea hasta 14,7 MB de cuerpo antes de autenticar (el tope general es 2 MB): 135 ms y 78 MB por pedido sin credencial, según la medición del revisor sobre una app mínima… | §2.7, §2.10 |
+| F2-77 | bajo | corregido | `storage-export.ts:1247,1468,1707` | Lo que había quedado de F2-58 para la exportación a S3: el alta, la prueba y el error guardado de una conexión distinguían «resuelve a una dirección interna» de un nombre inexistente | §2.8 |
+| F2-80 | bajo | corregido (2.ª pasada) | `white-label/routes.ts:724,434-440` | Sin tope de dominios de correo ni de sub-marcas por organización; el listado de sub-marcas hace unas 7 consultas por marca, sin paginar | §2.8, §2.10 |
+| F2-81 | bajo | corregido | `apps/web/src/lib/api.ts:177-188` (`assertSafePath`) | El control que impide que un parámetro de la URL con `..` mande un pedido con sesión a otra ruta de la API se salteaba con un tabulador o un salto de línea (`.%09.`), que el navegador… | §2.9 |
+| F2-82 | bajo | corregido | `EnvelopeExperience.tsx:11`, `EnvelopeEdit.tsx:77`, `Documents.tsx:808`, `integrations/office/src/taskpane.js:11` | Cuatro copias del regex de correo cuadrático (20.000 caracteres pegados: 1,4 s con la pestaña colgada) | §2.9 |
+| F2-83 | bajo | corregido | `integrations/connectors/zapier/triggers/envelopeEvents.js:102`, `n8n/.../CalaSignTrigger.node.ts:161` | Los conectores de Zapier y n8n aceptaban cualquier POST a la URL del webhook si no tenían un secreto guardado | §2.9 |
+| F2-84 | bajo | corregido | `integrations/connectors/n8n/nodes/GenericFunctions.ts:18-21` | El conector de n8n mandaba la API key a la URL base que tuviera la credencial, también `http://` o con una ruta | §2.9 |
+| F2-88 | bajo | corregido | `packages/xades/src/index.ts:534-536` | Un certificado Ed25519 en la firma hacía fallar la verificación con un 500 | §2.9 |
+| F2-89 | bajo | corregido | `packages/sdk-node/src/index.ts:1045`, `sdks/python/calasign/webhooks.py:41` | Con el secreto vacío (una variable de entorno sin definir), los dos SDK daban por válida una firma armada sin conocer nada | §2.9 |
+| F2-90 | bajo | corregido | `sdks/python/calasign/client.py:234,320` | El SDK de Python seguía redirecciones reenviando la API key a otro host o de https a http | §2.9 |
+| F2-92 | bajo | corregido | `packages/shared/src/white-label.ts:44` (`fillTemplate`) | `{{constructor}}` en un texto de la marca imprimía una función heredada | §2.9 |
+| F2-10 | informativo | no corregido | `lib/totp.ts:80-87` | Los códigos de recuperación eligen cada carácter con `byte % 31`: los primeros 8 caracteres del alfabeto salen un 12 % más seguido | §2.2 |
+| F2-22 | informativo | no corregido | `auth.ts:170` (login) | El login responde 429 `too_many_attempts` sólo para cuentas que existen: tras 10 intentos se sabe si un correo está registrado | §2.3 |
 
 ### 2.1 Fase 1: código muerto
 
@@ -764,11 +914,215 @@ dominio ya verificado, si falla, ya no actualiza la fecha del último control.
 - Descarga de documentos por URL: guard anti-SSRF, sin redirecciones, tamaño acotado. Fórmulas: parser propio, sin
   `eval`, con ciclos validados.
 
+### 2.9 Fase 2, bloque 8: paquetes, SDKs, web, integraciones, infraestructura y scripts
+
+Lo último de la Fase 2. Dos revisores de sólo lectura:
+
+- Uno leyó enteros `packages/shared` (7.047 líneas), `packages/xades`, `packages/firmador`, `packages/sdk-node`,
+  `sdks/python`, `infra/` y los scripts operativos (`deploy-dev.sh`, `dast.sh`, `mantenimiento.sh` y su prompt, los
+  hooks, `qa.sh`, `mutacion.sh`). No leyó los `scripts/e2e-*.mjs` (pruebas).
+- El otro revisó `apps/web/src` (47.606 líneas) e `integrations/` (11.461). **La web no se leyó entera línea por
+  línea.** Se leyeron enteros `lib/`, el cliente HTTP y la sesión, el enrutador, todas las páginas públicas y del
+  firmante (`Signer`, `SignatureHandoff`, `PublicForm`, `PublicAgreements`, `Verify`, `Auth`, `Password`,
+  `InviteAccept`, `OAuthConsent`, `Firmador`) y los componentes que usan; el resto de la consola autenticada se
+  recorrió con búsquedas dirigidas (HTML inyectado, navegación, `postMessage`, almacenamiento, `window.open`).
+  `Negotiations.tsx`, que usa la página pública de la contraparte, quedó sólo por búsqueda (la miré yo: sin sumideros).
+  De las integraciones se leyeron enteros el complemento de Office, `lib/`, el paquete MCP, `build.mjs` y los
+  conectores de Kommo, Zapier y n8n; el resto, por búsqueda. No se leyeron `power-automate/`, `gemini-*`, `chatgpt/`.
+
+En la web no hay ningún `dangerouslySetInnerHTML`, `innerHTML` ni `eval`.
+
+#### Corregido
+
+| # | Dónde | Severidad | Qué pasaba | Fix | Test |
+|---|---|---|---|---|---|
+| F2-85 | `packages/xades/src/index.ts:499-528` (`verifyXml`) | **alto** | **Verificar un XML con muchas referencias bloqueaba la API decenas de segundos.** Por cada `<ds:Reference>` se volvía a parsear el documento entero: 200 KB con 200 referencias, 39,7 s; con 2.000, 26 s (medido por el revisor). Lo dispara cualquier credencial por `POST /v1/xml/verify` (cuerpo de hasta 6 MB) y por `/v1/xml/sign` si la entrada ya trae una firma | A lo sumo 16 referencias por firma y una sola `URI=""`; el documento se parsea una vez y el índice de Id se arma una vez | `packages/xades/test/xades.test.ts`, «XML hostil», visto fallar (100 KB con 60 referencias: 6,1 s → 87 ms) |
+| F2-86 | `packages/shared/src/agreements-engine.ts:510-592` (`renderTemplate`) | **alto** | **Una plantilla de 43 bytes bloqueaba la API 20 s.** El presupuesto de render no contaba las vueltas de un `{{#each}}` de cuerpo vacío ni los elementos de un arreglo que no imprimen nada: `{{#each a}}{{#each a}}{{/each}}{{/each}}` con 16 KB de datos. Cualquier miembro, por `POST /v1/document-templates/render` | Esas vueltas y esos elementos se cobran al presupuesto que ya existía | `apps/api/test/auditoria-motor.test.ts`, visto fallar (3,2 s y 7 s) |
+| F2-87 | `packages/xades/src/index.ts:326,460,479,510` | medio | **El parser de XML escribía en el log el contenido del XML ajeno**: 176 KB mal formados eran 4,2 MB de log, con valores de atributos (un DNI, p. ej.). Datos personales en logs | Parser con manejador de errores propio, que no registra contenido; un XML mal formado da un error tipado | Mismo archivo de xades, visto fallar |
+| F2-91 | `packages/firmador/src/sources/pkcs11.ts:43-50` | medio | **El Firmador cargaba un módulo nativo desde cualquier `node_modules` de las carpetas superiores** (`C:\node_modules`, `/home/node_modules`): otro usuario de la máquina que lo plantara ejecutaba código como la víctima al elegir «Token USB». En Windows no se verificó quién puede crear esa carpeta | El binario empaquetado lo carga sólo de la carpeta del ejecutable, por ruta absoluta | `packages/firmador/test/firmador.test.ts`, visto fallar; el revisor además armó el binario real y lo probó con y sin el módulo al lado |
+| F2-81 | `apps/web/src/lib/api.ts:177-188` (`assertSafePath`) | bajo | El control que impide que un parámetro de la URL con `..` mande un pedido con sesión a otra ruta de la API se salteaba con un tabulador o un salto de línea (`.%09.`), que el navegador quita antes de resolver. No se encontró ninguna acción que se dispare sola al abrir el link | Se rechazan los caracteres de control y los espacios en la ruta | La web no tiene tests unitarios: verificado con el script del revisor (antes, `DELETE /v1/api-keys/123`; ahora, `invalid_path`) |
+| F2-82 | `EnvelopeExperience.tsx:11`, `EnvelopeEdit.tsx:77`, `Documents.tsx:808`, `integrations/office/src/taskpane.js:11` | bajo | Cuatro copias del regex de correo cuadrático (20.000 caracteres pegados: 1,4 s con la pestaña colgada) | `isEmailShaped` pasó a `packages/shared` y la usan la API y la web (una sola definición); en el complemento de Office, tope de largo | Cubierto por los tests de `isEmailShaped` |
+| F2-83 | `integrations/connectors/zapier/triggers/envelopeEvents.js:102`, `n8n/.../CalaSignTrigger.node.ts:161` | bajo | Los conectores de Zapier y n8n aceptaban cualquier POST a la URL del webhook si no tenían un secreto guardado | Sin secreto, el evento se descarta (el alta siempre lo guarda) | `integrations/test/connectors.mjs` (Zapier); n8n sin test del caso |
+| F2-84 | `integrations/connectors/n8n/nodes/GenericFunctions.ts:18-21` | bajo | El conector de n8n mandaba la API key a la URL base que tuviera la credencial, también `http://` o con una ruta | Sólo `https://host` (o `http://localhost`), como el paquete MCP | Mismo archivo |
+| F2-88 | `packages/xades/src/index.ts:534-536` | bajo | Un certificado Ed25519 en la firma hacía fallar la verificación con un 500 | Devuelve «firma inválida» con el motivo | Mismo archivo de xades, visto fallar |
+| F2-89 | `packages/sdk-node/src/index.ts:1045`, `sdks/python/calasign/webhooks.py:41` | bajo | Con el secreto vacío (una variable de entorno sin definir), los dos SDK daban por válida una firma armada sin conocer nada | Secreto vacío: error de configuración | Tests de los dos SDK, vistos fallar |
+| F2-90 | `sdks/python/calasign/client.py:234,320` | bajo | El SDK de Python seguía redirecciones reenviando la API key a otro host o de https a http. Hoy ninguna ruta redirige | No sigue redirecciones | `sdks/python/smoke_test.py`, visto fallar |
+| F2-92 | `packages/shared/src/white-label.ts:44` (`fillTemplate`) | bajo | `{{constructor}}` en un texto de la marca imprimía una función heredada | Sólo claves propias | `apps/api/test/auditoria-motor.test.ts`, visto fallar |
+
+Cambios de comportamiento observable: `verifyXml` da por inválida una firma con más de 16 referencias; los SDK lanzan
+con el secreto de webhook vacío; el SDK de Python falla si la URL base redirige (p. ej. una `http://` que el proxy
+pasaba a https); los conectores de Zapier y n8n descartan eventos si no tienen secreto; el de n8n rechaza una URL
+base que no sea https.
+
+#### Encontrado y no corregido
+
+| # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
+|---|---|---|---|---|
+| F2-93 | `scripts/mantenimiento.sh:103-110,135,141,149,157`, `scripts/mantenimiento/prompt.md` | **alto** | **El mantenimiento automático sube a `origin/main` y despliega sin revisión humana, y el control que lo valida corre código que el propio agente pudo cambiar.** El agente corre en modo automático con el usuario del puesto, con su perfil de AWS y sus credenciales de git al alcance, y lee texto de terceros (fichas de npm, avisos de `pnpm audit` y osv, resultados del DAST, mensajes de reglas públicas). `qa.sh --e2e` y `deploy-dev.sh` se ejecutan desde el worktree del agente: un commit que toque `scripts/qa.sh`, `scripts/deploy-dev.sh`, un test o `package.json` corre con credenciales de AWS y como root en la instancia. La lista de herramientas prohibidas es por prefijo y no es una frontera. El token de la sesión queda exportado para lo que corre después | Es cómo está armada tu automatización: decisión D-18. Lo mínimo: push a una rama con PR en vez de a `main`, o abortar si el cambio toca `scripts/`, `infra/`, `package.json`, el lockfile, `CLAUDE.md` o `.gitleaks*`; correr QA y deploy desde la versión de `main`; quitar el token del entorno después del agente; un usuario de sistema sin `~/.aws` |
+| F2-95 | `integrations/claude-code/plugin/commands/send.md:3`, `status.md:3` | medio | El plugin de Claude Code trae `curl` preautorizado y lee texto de PDFs y respuestas de la API con asuntos y nombres de terceros: una inyección de instrucciones en ese contenido podría hacer correr `curl` hacia cualquier host con la API key, sin pedir permiso. No reproducido (depende del modelo) | Quitar la preautorización cambia la experiencia del plugin (pide permiso en cada llamada): decisión D-18 |
+| F2-96 | `integrations/office/src/auth.js:14-17,46,70`, `integrations-static.ts:14-44` | bajo | El complemento de Office guarda un token de larga vida en `localStorage` del mismo origen que la consola, y sus páginas tienen una CSP más laxa. Hoy no hay cómo explotarlo; un XSS futuro en el origen se llevaría esa credencial | Servirlo desde un subdominio propio es infraestructura: D-18 |
+| F2-97 | `packages/shared/src/integrations.ts:106-246` (`wildcardOriginOk`) | bajo | La lista de sufijos públicos no cubre mercados propios: acepta `https://*.com.do`, `*.com.hn`, `*.gob.do`, `*.com.gt`, `*.co.cr` como orígenes para embeber. Sólo lo configura el administrador, contra sus propios firmantes | Recomendado: una regla genérica (ccTLD de dos letras más `com`, `co`, `net`, `org`, `gob`, `gov`, `edu`) o la lista pública de sufijos |
+| F2-98 | `packages/firmador/build/build-sea.mjs:29-45` | bajo | El build del Firmador descarga `node` sin verificar el checksum; es el binario que reciben los firmantes | Hace falta fijar los hashes de la versión (red). Recomendado, junto con la firma de código que el archivo ya declara pendiente |
+| F2-99 | `infra/dev/main.tf:34,157-165,232-240`, `packages/firmador/src/cli.ts:34,38` | bajo | Infraestructura de dev: el rol de la instancia (que usa la app) puede crear objetos en `backups/`, y un dump con fecha futura saldría como «el último»; `SECRET_KEY` queda en claro en el estado local de Terraform; hay un correo personal en el repo; el Firmador acepta `--password` y `--pin` por línea de comando | Infraestructura y operación: D-18 |
+| F2-94 | `apps/web/src/lib/embed.ts:7,22,45`, `integrations/connectors/pipedrive/send.js:144` | bajo | El token de firma (modo embebido) y el JWT de Pipedrive se usan como nombre de clave en `sessionStorage`. Exposición mínima: por pestaña, y el token ya está en la URL | Recomendado: usar un hash |
+| F2-100 | `agreements-engine.ts:945-960` (`diffWords`) | bajo | Comparar dos versiones con 5.000 palabras distintas por lado ocupa 0,6 s | Ya está acotado por cantidad de ediciones; bajarlo pide reescribir el algoritmo |
+| F2-101 | `packages/xades/src/index.ts`, `evidence.ts:195` | bajo | Residual de F2-85: un XML de 5,5 MB con una sola referencia cuesta unos 8 s (parseo y canonicalización de la librería) | Recomendado: bajar el tope de cuerpo de `/v1/xml/verify` o pasarlo a un worker |
+
+Además, el conector de Make acepta eventos sin secreto y no mira la antigüedad de la entrega; el propio código lo
+documenta como deliberado, por compatibilidad con escenarios viejos.
+
+#### Sospechas sin confirmar (de los revisores; no las verifiqué)
+
+- `infra/dev/bootstrap.sh:18,37`: `tar` como root sin `--no-same-owner`; los binarios podrían quedar con el dueño del
+  tarball.
+- Firmador en Windows: `powershell.exe`, `reg` y `cmd` se invocan por nombre; convendría la ruta absoluta.
+- Firmador, `protocol.ts:46,62`: un link `calasign://` con `api=http://127.0.0.1:<puerto>` dispara un GET ciego a un
+  servicio local, y localhost es «de confianza» para firmar sin confirmación.
+- `/v1/xml/sign` con una firma previa en la entrada: la verificación que devuelve describe la primera firma, no la
+  recién creada.
+- SDKs, `events.poll`: si el servidor responde «hay más» sin ítems, el bucle no espera.
+- El Firmador no muestra el documento, sólo asunto, organización y hash; `pdfdiff.ts` no se auditó a fondo.
+
+#### Sin hallazgos
+
+- `packages/shared`: 89 entradas hostiles de 200 KB contra todas las expresiones regulares de los esquemas (la peor,
+  103 ms); orígenes con comodín bien comparados; sin contaminación de prototipos.
+- `packages/xades`: sin XXE ni bomba de entidades; Id repetido rechazado; se exige la referencia al documento.
+- Firmador: escucha en 127.0.0.1 con token de 192 bits y control de `Host`; no firma un hash arbitrario; el `.p12`
+  sólo en memoria; sin autoactualización.
+- SDKs: comparación en tiempo constante, tolerancia de 300 s, reintentos sólo de pedidos idempotentes.
+- Infraestructura: sin SSH abierto, IMDSv2, `/internal/*` y `/dev/*` restringidas, paquete de deploy verificado por
+  hash, secretos por archivo o stdin, backups con permisos cerrados.
+- Web: redirecciones validadas, `postMessage` sólo al origen autorizado y sin datos sensibles, sesión sólo en cookie,
+  `Referrer-Policy: no-referrer` en las páginas con token, enlaces externos con `noopener`.
+
+### 2.10 Segunda pasada: hallazgos que habían quedado «no corregidos»
+
+A pedido del dueño del producto («corregir todo»), una segunda pasada sobre lo que los bloques anteriores habían
+dejado como recomendado. Se corrigió lo que se puede corregir sin cambiar el esquema, sin borrar datos y sin rehacer
+una pieza grande; lo demás sigue en «Requiere decisión». Las filas de abajo reemplazan a las de sus bloques.
+
+Los seis de `packages/pdf` y los de `xades`, el motor de plantillas, los SDK y el Firmador (§2.9) los implementaron
+dos agentes en worktrees propios, con el mismo método (test visto fallar, fix mínimo); revisé sus diffs antes de
+integrarlos y todo pasó por el mismo QA.
+
+| # | Severidad | Qué se hizo | Test |
+|---|---|---|---|
+| F2-46 | medio | Al llevar un sello a B-LT, una respuesta OCSP sólo se incrusta y da por cubierto el certificado si da un estado para ese certificado y ese emisor; si no, se sigue con la CRL y se informa el faltante | `packages/pdf/test/auditoria-validacion.test.ts`, visto fallar |
+| F2-47 | medio | Las anotaciones ocultas en pantalla que se imprimen (`/F 36` y variantes) se quitan al sanear. No se verificó con pdf.js que sólo se dibujen al imprimir: el test mira las anotaciones del PDF guardado | `packages/pdf/test/auditoria-pendientes.test.ts`, visto fallar |
+| F2-48 | medio | Un stream comprimido que termina en un bloque dañado descuenta del tope lo que produjo (antes, 20 streams ocupaban 7 s). Cambio visible: un stream estructural dañado que produce más de 16 MB antes de romperse se rechaza | Mismo archivo, visto fallar (7,4 s) |
+| F2-49 | medio | El tope de lectura de contenido marcado es por documento (64 MB), no por formulario. Un documento legítimo con más que eso recibe el cierre genérico que ya existía | Mismo archivo, visto fallar (16 s) |
+| F2-78 | medio | Reenviar la copia final: una vez cada 10 minutos por destinatario y 5 en 24 horas (`copy_resent_recently`, `copy_resend_daily_limit`). Correcciones de un sobre: 20 en 24 horas (`corrections_daily_limit`). Son respuestas 429 nuevas | `apps/api/test/auditoria-topes.test.ts`, visto fallar |
+| F2-79 | medio | El pase de firma por SMS o WhatsApp tiene tope por organización y hora (el mismo de los códigos OTP, `OTP_MAX_PER_TENANT_HOUR`). No se restringieron prefijos de país | `apps/api/test/signature-import-handoff.test.ts`, visto fallar |
+| F2-50 | bajo | El validador marca como débil una firma RSA-PSS con SHA-1 y avisa si el certificado del firmante no tiene uso de firma. Cambio visible: una firma PSS con SHA-1 deja de contar como válida y de confianza en el resumen. No se mira el uso extendido de clave (una firma hecha con el certificado de una TSA sigue sin aviso) | `packages/pdf/test/auditoria-validacion.test.ts`, visto fallar |
+| F2-51 | bajo | Se quitan `/AlternatePresentations` y `/Renditions`, la base de los enlaces relativos, la acción `/PA` no permitida y los enlaces que no sean `http`, `https`, `mailto`, `tel` o `www.` (los relativos pierden el destino; la anotación queda) | `packages/pdf/test/auditoria-pendientes.test.ts`, visto fallar |
+| F2-80 | bajo | Tope de 20 dominios de correo y 100 sub-marcas por organización (`too_many_email_domains`, `too_many_brands`). El listado de sub-marcas sigue sin paginar | `apps/api/test/auditoria-topes.test.ts` |
+| F2-70 | bajo | Una cláusula propuesta por la contraparte no puede sumar variables ni marcas de firma que el texto actual no tiene (400 `not_negotiable`) | `apps/api/test/agreements-hardening.test.ts`, visto fallar |
+| F2-71 | bajo | `/mcp` resuelve la credencial antes de leer el cuerpo | `apps/api/test/auditoria-topes.test.ts`, visto fallar |
+| F2-61 | bajo | El texto único para «destino interno o inexistente» se usa también en el CRM (TOTVS), los pasos HTTP de workflows y la descarga de documentos por URL; se actualizó el ejemplo del OpenAPI. Limitar los puertos de los webhooks sigue en D-15 | Cubierto por el test de F2-58 |
+| F2-19 | bajo | Si el correo de una invitación no sale, la invitación queda creada y auditada y la respuesta trae el link con `emailSent: false` (campo nuevo, opcional) en vez de un 500 | `apps/api/test/auditoria-invitacion.test.ts`, visto fallar (500) |
+| F2-32 | bajo | Un documento que no se puede sellar no se informa dos veces si la cola repite el job | `apps/api/test/finalize-invalid-pdf.test.ts`, visto fallar |
+| F2-21 | bajo | El filtro SCIM se recorta antes del regex | Sin test nuevo: los de SCIM siguen pasando |
+| F2-6 | bajo | Si el `ROLLBACK` falla, la conexión se descarta en vez de volver al pool | Sin test: sólo ocurre con node-postgres, y la suite corre sobre PGlite |
+| F2-8 | bajo | El borrado definitivo en S3 pagina las versiones | Sin test: no hay un S3 en la suite |
+
+Siguen sin corregir, con su motivo:
+
+- **Requieren decisión** (esquema, evidencia, máquina de estados, borrado de datos o infraestructura): F2-5, F2-16,
+  F2-17, F2-18, F2-26, F2-27, F2-28, F2-33, F2-44, F2-45, F2-57, F2-69, F2-93, F2-95, F2-96, F2-99.
+- **No se pueden reproducir en la suite** (dependen de Postgres real con varias conexiones o de inyectar una falla
+  entre el commit y el cliente): F2-20, F2-29, F2-31. Corregirlos sin poder verlos fallar va contra la regla del repo.
+- **Trampa latente o sin impacto**: F2-7 (nadie lo usa así), F2-9 (ningún llamador pasa un valor con `toJSON`
+  propio), F2-10 y F2-22 (informativos), F2-30 (archivos que quedan sin borrar si falla el borrado posterior al
+  commit: hace falta decidir en qué tabla de pendientes se anotan), F2-94, F2-97, F2-98, F2-100, F2-101.
+
+### 2.11 Fase 3: lógica duplicada
+
+La Fase 1 y los bloques de la Fase 2 dejaron anotados los candidatos. Se unificó lo que era seguro unificar sin
+cambiar el resultado; lo demás queda listado, sin tocar.
+
+| Qué | Dónde | Qué se hizo |
+|---|---|---|
+| Validación de «tiene forma de correo» | Cinco copias del mismo regex en la API (`identity/sso.ts` ×2, `identity/scim.ts`, `agreements/workflows.ts` ×2), una en `connectors/providers.ts` y tres en la web | **Unificado**: `isEmailShaped` en `packages/shared`, usada por la API, los conectores y la web (F2-11, F2-63, F2-82). Además de duplicado, el regex era cuadrático |
+| Enmascarado de correos en textos | `lib/redact.ts` (`maskEmails`) y `notifications/outbound.ts` (`scrubPii`) | **Unificado**: las dos usan `replaceEmails` (F2-1) |
+| Texto del error de destino no permitido | `webhooks.ts`, `notify-integrations.ts`, `storage-export.ts`, `crm/index.ts`, `agreements/workflows.ts`, `pdf-source.ts` armaban el mensaje cada uno | **Unificado**: `destinationErrorText` (F2-58, F2-61, F2-77) |
+| Error al cliente cuando falla el proveedor de pagos | Seis sitios en `billing/payments.ts` y `billing/subscriptions.ts` | **Unificado**: `providerFailure` (F2-59) |
+| Celda de CSV sin inyección de fórmulas | `modules/audit.ts:356` y `modules/agreements/common.ts:221` (`csvCell`) | **No se tocó**: no producen lo mismo (la de auditoría pone comillas siempre; la otra, sólo si hacen falta). Unificarlas cambia el archivo que descarga el cliente |
+| Lectura de `process.env` | 22 archivos fuera de `config.ts` | **No se tocó**: casi todos son scripts, tests y arranque; centralizarlo es un cambio amplio y sin efecto visible. Recomendado si se toca `config.ts` |
+| Regex de correo en el complemento de Office | `integrations/office/src/taskpane.js:11` | **No se unificó**: es JavaScript suelto que no importa `packages/shared`; quedó con tope de largo |
+| Listas de tipos de archivo admitidos (`ATTACHMENT_CONTENT_TYPES`, `BRAND_*_TYPES`) | `packages/shared` y la API | Revisado: la API importa las de `shared`; no hay copia |
+
+### 2.12 Fase 4: bugs
+
+No fue una fase aparte: cada bug encontrado en la Fase 2 se trató con la regla del pedido (primero el test que lo
+reproduce, después el fix), y en cada fila de «Corregido» consta el test y si se lo vio fallar. Los pocos que no
+tienen test propio lo dicen en su fila, con el motivo (cambios sólo de log, código que sólo corre contra Postgres real
+o S3, o la web, que no tiene suite unitaria).
+
+### 2.13 Fase 5: seguridad
+
+La revisión de seguridad se hizo dentro de la Fase 2, archivo por archivo, con estos focos; acá va el resumen por
+tema y lo que se verificó aparte.
+
+| Tema | Resultado |
+|---|---|
+| **Secretos en el repo y en el historial** | **Nada que rotar.** gitleaks sobre los 558 commits del historial, con la configuración del repo: sin hallazgos. Con las reglas por defecto y sin las excepciones del repo: 99 coincidencias, todas `generic-api-key` en tests y scripts e2e (claves inventadas). Nunca se versionó un `.env`, una clave privada, un `.p12` ni un estado de Terraform. Queda anotado que `SECRET_KEY` está en claro en el estado local de Terraform, fuera del repo (F2-99) |
+| **Inyección** | SQL siempre parametrizado; los `ILIKE` escapan `%` y `_`; ningún `ORDER BY` armado con entrada. Sin `eval` ni `new Function` en la API, la web ni los motores de plantillas y fórmulas. Inyección en strings de PDF, corregida (F2-40). CSV con fórmulas neutralizadas. Sin inyección de cabeceras de correo (probado con CRLF) |
+| **Autenticación y autorización** | Toda ruta filtra por organización; una ruta autenticada que cambia datos y no tiene política propia se rechaza por defecto. Sin IDOR en ningún bloque. Corregidos: cupo de intentos al desactivar 2FA (F2-13), hash de contraseña truncado (F2-3), OCSP forjado (F2-35), dominios verificados que no se podían revocar (F2-75). Pendiente de decisión: revocación de OAuth contra emisiones simultáneas (F2-16) |
+| **Validación de entradas** | Es donde estuvo casi todo lo grave: la mayoría de los hallazgos críticos, altos y medios son entradas chicas que costaban segundos o minutos de CPU, o memoria sin tope (regex cuadráticos, cuentas declaradas por quien manda el archivo, filas × columnas). Ver la tabla §2.0 |
+| **Cabeceras, CORS, CSRF, cookies** | CSP sin `unsafe-inline` y `frame-ancestors 'none'` salvo en el modo embebido (orígenes autorizados por organización); control de origen para la cookie además de `SameSite=Lax`; CORS abierto sólo en OAuth y MCP, sin credenciales; `Referrer-Policy: no-referrer`; sesión aislada por host en los dominios propios. Sin hallazgos |
+| **SSRF** | El guard resuelve y conecta en la misma resolución y resistió 27 entradas hostiles; todos los pedidos a URLs del cliente pasan por él. Sin hallazgos de fondo; se unificó el texto del error para no delatar el DNS interno |
+| **Dependencias** | `pnpm audit --prod`: 8 avisos, 7 moderados y 1 bajo (`react-router`, `node-forge`, `glob`, `minimatch`), más uno alto ignorado a propósito en `package.json` (`GHSA-mrhx-c7xc-m3w5`). Son los que el repo ya sigue en `seguridad-y-cumplimiento.md` §5.1 con su regla de esperar 14 días desde la publicación; no se actualizó nada en esta pasada |
+| **Logs** | Tokens y correos enmascarados en los logs de la API. Corregido: el parser de XML escribía contenido ajeno (F2-87), el detalle del proveedor de pagos llegaba al cliente (F2-59), el error de una finalización se guardaba con correos (F2-25) |
+| **Mínimo privilegio** | Las rutas `/dev/*` que crean o ejecutan algo sólo existen en el entorno local; `/internal/*` sólo por loopback. Pendiente de decisión: el mantenimiento automático con credenciales de AWS y de git al alcance (F2-93) y los permisos del rol de la instancia sobre los backups (F2-99) |
+
+### 2.14 Fase 6: calidad
+
+| Medida | Antes (`70187ce`) | Después |
+|---|---|---|
+| ESLint | 0 errores, 2 avisos | 0 errores, 2 avisos (los dos `exhaustive-deps` que el repo acepta) |
+| Trinquete (`check-calidad.mjs`) | `any` 1.163, `catch` vacío 109 | `any` 1.161, `catch` vacío 107; baseline regenerado en los commits donde bajó |
+| Tests de `apps/api` | 1.382 | 1.435 |
+| Tests de `packages/pdf` | 202 | 237 |
+| Tests de `packages/xades` | 12 | 20 |
+| Tests de `packages/firmador` | 29 | 31 |
+| Tests de `packages/sdk-node` | 42 (más 4 que piden red) | 44 (más 4) |
+| Mutation testing | api 95, pdf 38, sdk 96 (pisos) | api 95,82; pdf 38,93; sdk 97,47 |
+
+- **Cobertura: no se midió.** El repo no tiene un proveedor de cobertura instalado y medirla exige sumar
+  `@vitest/coverage-v8` (dependencia nueva, D-7). El repo mide la calidad de los tests con mutation testing, que sí
+  se corrió.
+- **Warnings: no se persiguió el cero.** Los 2 avisos de ESLint y los `any` del trinquete son deuda medida y aceptada
+  en `decisiones-de-diseno.md` (D-2); se bajó lo que se tocó.
+- **Tests de lo que no los tenía**: los que se agregaron cubren lo corregido (9 archivos `auditoria-*.test.ts` y
+  casos sumados a suites existentes). No se escribieron tests para lógica que no se tocó.
+- **CI (D-6): propuesta, sin implementar.** Hoy el QA corre por timers en una máquina. Lo que propongo:
+  1. En cada push y PR: `./scripts/qa.sh` (typecheck, Prettier, ESLint, trinquete, códigos de error, `pnpm audit`,
+     SAST con Semgrep y gitleaks, Vitest de todos los paquetes e integraciones). Unos 10 minutos.
+  2. En el PR hacia `main`, además: `./scripts/qa.sh --e2e` (las 23 suites e2e, los SDK contra la API y Playwright).
+     Unos 20 minutos.
+  3. Nocturno, como hoy: `sast.sh --completo`, `dast.sh` y mutation testing.
+  4. `main` protegida: sin push directo, con el punto 2 en verde. Esto además resuelve la mitad de F2-93 (el
+     mantenimiento automático no podría subir a `main` sin pasar por un PR).
+
+### 2.15 Fase 7: pentest
+
+Sólo contra entornos propios y no productivos, como pide el alcance: la API efímera local (PGlite temporal) y el
+código del repo. No se mandó nada a `dev.calasign.com` ni a producción, ni a sistemas de terceros. Nada destructivo.
+
+| Qué | Resultado |
+|---|---|
+| **DAST activo** (`scripts/dast.sh`: OWASP ZAP importa el OpenAPI y ataca cada ruta autenticado, contra una API efímera en `127.0.0.1:4196`; inyección, XSS, path traversal, SSRF, cabeceras) | **Sin alertas de riesgo alto.** Dos medias, ya aceptadas con su motivo en `scripts/dast/aceptadas.tsv`: CORS abierto en `/oauth/*` y `.well-known` (a propósito, sin credenciales) y `WWW-Authenticate: Basic` en el endpoint de tokens (es `client_secret_basic` de OAuth). Una baja (XSS en JSON, confianza baja: respuestas `application/json` con `nosniff`) y cinco informativas. Corrido sobre la rama con todos los fixes |
+| **Pruebas dirigidas de los revisores** | Cada hallazgo confirmado de la Fase 2 salió de un intento concreto contra el código: unos 50 scripts de reproducción (archivos hostiles, entradas de tamaño adverso, 27 variantes de SSRF, 89 entradas contra las expresiones regulares de los esquemas, CRLF en cabeceras de correo, firmas y respuestas OCSP forjadas, links armados contra el cliente web). Lo que funcionó está en la tabla §2.0; lo que no, en «Sin hallazgos» de cada bloque |
+| **Aislamiento entre organizaciones** | La suite del repo que prueba cada id del OpenAPI con una credencial de otra organización (`tenant-isolation-*.test.ts`) pasa en la rama; ningún revisor encontró un IDOR |
+| **Lo que no se hizo** | Pentest de caja negra contra un entorno desplegado (dev queda fuera salvo que lo confirmes; el QA nocturno ya le corre el modo pasivo), pruebas de carga o de agotamiento, y los flujos que dependen de un tercero real (Stripe, Mercado Pago, proveedores de identidad, CRM): esos se revisaron leyendo el código y con simuladores |
+
 ---
 
 ## 3. Requiere decisión
 
-Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
+Lo que no se ejecuta sin que lo decidas. D-1 a D-5 y D-8 eran del método de trabajo y ya las resolviste al aprobar
+las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7 y D-9 a D-18.
 
 | # | Tema | Por qué no lo resuelvo solo |
 |---|---|---|
@@ -785,7 +1139,8 @@ Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
 | D-11 | **Abandonar la verificación de identidad consume un intento (F2-17, F2-18).** Tratar `expired` y `abandoned` del proveedor como vencimiento sin intento | Cambia qué eventos quedan en la evidencia y cuándo se bloquea a un firmante: es una regla de producto |
 | D-12 | **Sobres trabados en `finalizing` y eventos que faltan (F2-26, F2-27, F2-28).** Permitir anular un sobre cuya finalización falló sin arreglo posible (y mostrarlo en la web), y registrar en la evidencia que se quitó el sello de empresa o un adjunto | Cambia la máquina de estados del sobre, la API pública y qué eventos tiene la evidencia; anular un sobre que todos firmaron avisa a los firmantes |
 | D-13 | **Índices para la pasada de archivos huérfanos (F2-33).** Una migración con índices en `documents(file_id)` y las otras tres columnas, o correr la pasada una vez por hora | Es un cambio de esquema |
-| D-14 | **Detector de cambios después de una firma y lectura de CRL grandes (F2-44, F2-45, F2-47).** Rehacer el recorrido del xref de `revisions.ts` con las reglas de pdf.js y que falle cerrado; un lector de CRL acotado; quitar las anotaciones que sólo se ven al imprimir | Son los tres cambios de más riesgo de falsos positivos sobre PDFs legítimos: conviene hacerlos como un trabajo aparte, con su batería de PDFs reales, y no dentro de una pasada de auditoría |
-| D-15 | **Cupo de la cola por organización y puertos de los webhooks (F2-57, F2-61).** Que una organización no pueda ocupar todos los workers con webhooks lentos: cupo por organización o endpoint al tomar trabajos, o un pool aparte; si los webhooks salen sólo a 443; y si el mensaje «resuelve a una dirección interna» se unifica también en el resto de la API | El cupo necesita una columna nueva en `jobs` (esquema) o cambiar cómo se despliegan los workers; limitar puertos puede romper integraciones de clientes |
-| D-16 | **Qué borra la purga de una negociación y qué puede proponer la contraparte (F2-69, F2-70).** Si al purgar se vacían también las cláusulas aceptadas, las copias de plantilla, el PDF subido y los pasos guardados de un workflow, y si la vista de una negociación purgada da 410; y si una cláusula propuesta por la contraparte puede traer variables o marcas de firma | Es política de retención de datos (borrar de más no tiene vuelta) y reglas de la negociación |
-| D-17 | **Topes de envío que faltan (F2-78, F2-79, F2-80).** Espera y tope diario para reenviar la copia final y para las invitaciones que reencola una corrección de canales (como ya tiene `/remind`); tope por organización del pase de firma por SMS o WhatsApp, y si se restringen prefijos de país; tope de dominios de correo y de sub-marcas por organización | Son límites nuevos de la API pública (respuestas 429 que hoy no existen) y sus números son de producto |
+| D-14 | **Detector de cambios después de una firma y lectura de CRL grandes (F2-44, F2-45).** Rehacer el recorrido del xref de `revisions.ts` con las reglas de pdf.js y que falle cerrado; un lector de CRL acotado (las anotaciones que sólo se ven al imprimir, F2-47, ya se quitaron en la segunda pasada) | Son los tres cambios de más riesgo de falsos positivos sobre PDFs legítimos: conviene hacerlos como un trabajo aparte, con su batería de PDFs reales, y no dentro de una pasada de auditoría |
+| D-15 | **Cupo de la cola por organización y puertos de los webhooks (F2-57).** Que una organización no pueda ocupar todos los workers con webhooks lentos: cupo por organización o endpoint al tomar trabajos, o un pool aparte; si los webhooks salen sólo a 443; y si el mensaje «resuelve a una dirección interna» se unifica también en el resto de la API | El cupo necesita una columna nueva en `jobs` (esquema) o cambiar cómo se despliegan los workers; limitar puertos puede romper integraciones de clientes |
+| D-16 | **Qué borra la purga de una negociación y qué puede proponer la contraparte (F2-69).** Si al purgar se vacían también las cláusulas aceptadas, las copias de plantilla, el PDF subido y los pasos guardados de un workflow, y si la vista de una negociación purgada da 410; y si una cláusula propuesta por la contraparte puede traer variables o marcas de firma | Es política de retención de datos (borrar de más no tiene vuelta) y reglas de la negociación |
+| D-17 | **Topes de envío (F2-78, F2-79, F2-80): ya puestos en la segunda pasada (§2.10), con números elegidos por el auditor; falta que los confirmes.** Espera y tope diario para reenviar la copia final y para las invitaciones que reencola una corrección de canales (como ya tiene `/remind`); tope por organización del pase de firma por SMS o WhatsApp, y si se restringen prefijos de país; tope de dominios de correo y de sub-marcas por organización | Son límites nuevos de la API pública (respuestas 429 que hoy no existen) y sus números son de producto |
+| D-18 | **Automatización e infraestructura (F2-93, F2-95, F2-96, F2-99).** El mantenimiento automático que sube a `main` y despliega sin revisión (push a una rama con PR, o abortar si toca `scripts/`, `infra/`, dependencias o `CLAUDE.md`; QA y deploy desde la versión de `main`; sin el token ni `~/.aws` al alcance del agente); `curl` preautorizado en el plugin de Claude Code; el complemento de Office en el mismo origen que la consola; permisos del rol de la instancia sobre los backups y `SECRET_KEY` en el estado de Terraform | Es cómo están armados tu puesto, tu automatización y tu cuenta de AWS: no es código de la aplicación |

@@ -1,6 +1,7 @@
 // Marca blanca: API de marcas (la de la organización = "default" y sub-marcas), archivos, vista previa, dominios web de
 // sub-marcas, dominios de correo (SPF/DKIM) y tema público para la web. Ver docs/MARCA-BLANCA.md.
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPair } from "node:crypto";
+import { promisify } from "node:util";
 import { assertPngSize } from "@calasign/pdf";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
@@ -53,6 +54,8 @@ import {
   type StoredTenantBranding,
 } from "./brand";
 import { OTP_MESSAGES, hasCodeVariable } from "./otp-text";
+
+const generateRsaKeyPair = promisify(generateKeyPair);
 
 const isLocalEnv = () => config.environment === "local";
 const appHost = () => new URL(config.appUrl).hostname.toLowerCase();
@@ -685,7 +688,9 @@ export async function whiteLabelRoutes(app: FastifyInstance, s: Services) {
           }
           await t.query(
             `UPDATE brand_domains SET status = CASE WHEN $2 THEN 'verified' ELSE status END, verified_at = CASE WHEN $2 AND verified_at IS NULL THEN now() ELSE verified_at END,
-             last_checked_at = now(), last_error = $3, recheck_failures = CASE WHEN $2 THEN 0 ELSE recheck_failures END WHERE id = $1`,
+             last_checked_at = CASE WHEN $2 OR status <> 'verified' THEN now() ELSE last_checked_at END, last_error = $3,
+             recheck_failures = CASE WHEN $2 THEN 0 ELSE recheck_failures END WHERE id = $1`,
+            // Ni toca last_checked_at de un dominio ya verificado (posponía la re-verificación periódica).
             // Un intento fallido no pone el contador en cero: si no, reintentar a mano mantenía verificado para siempre un
             // dominio que la re-verificación ya estaba por bajar (como en custom-domains.ts).
             [r.id, okT, error],
@@ -728,7 +733,8 @@ export async function whiteLabelRoutes(app: FastifyInstance, s: Services) {
     assertClaimable(domain);
     const existing = await s.db.one<any>(`SELECT * FROM email_domains WHERE tenant_id = $1 AND domain = $2`, [a.tenantId, domain]);
     if (existing) return emailDomainToApi(existing);
-    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    // Asíncrona: la versión sincrónica ocupaba el hilo ~80 ms (hasta 330) por pedido, para todas las organizaciones.
+    const { publicKey, privateKey } = await generateRsaKeyPair("rsa", { modulusLength: 2048 });
     const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const priv = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const selector = `s${

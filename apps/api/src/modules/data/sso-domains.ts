@@ -141,7 +141,12 @@ export async function ssoDomainRoutes(app: FastifyInstance, s: Services) {
           throw conflict("domain_taken", `El dominio ${domain} ya está verificado por otra organización`);
         }
         return t.one<any>(
-          `UPDATE sso_domains SET verified_at = CASE WHEN $3 THEN COALESCE(verified_at, now()) ELSE verified_at END, last_checked_at = now(), last_error = $4
+          // Ya verificado y el intento falla: no se tocan last_checked_at ni last_error, que son lo que mira la
+          // re-verificación periódica (cuándo controlar y si ya hubo una primera falta). Si no, apretar «verificar»
+          // cada tanto mantenía verificado para siempre un dominio cuyo dueño ya había quitado el registro.
+          `UPDATE sso_domains SET verified_at = CASE WHEN $3 THEN COALESCE(verified_at, now()) ELSE verified_at END,
+             last_checked_at = CASE WHEN $3 OR verified_at IS NULL THEN now() ELSE last_checked_at END,
+             last_error = CASE WHEN $3 OR verified_at IS NULL THEN $4 ELSE last_error END
            WHERE domain = $1 AND tenant_id = $2 RETURNING *`,
           [domain, a.tenantId, ok, ok ? null : error],
         );

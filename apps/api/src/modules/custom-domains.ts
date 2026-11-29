@@ -443,7 +443,11 @@ export async function customDomainRoutes(app: FastifyInstance, s: Services) {
         await t.query(
           `UPDATE custom_domains SET status = CASE WHEN $2 THEN 'verified' ELSE status END,
              verified_at = CASE WHEN $2 AND verified_at IS NULL THEN now() ELSE verified_at END,
-             last_checked_at = now(), last_error = $3, recheck_failures = CASE WHEN $2 THEN 0 ELSE recheck_failures END WHERE id = $1`,
+             last_checked_at = CASE WHEN $2 OR status <> 'verified' THEN now() ELSE last_checked_at END, last_error = $3,
+             recheck_failures = CASE WHEN $2 THEN 0 ELSE recheck_failures END WHERE id = $1`,
+          // Ya verificado y el intento falla: last_checked_at no se toca. Es lo que mira la re-verificación periódica
+          // (cada 6 h): si no, apretar «verificar» cada tanto mantenía verificado para siempre un dominio cuyo dueño ya
+          // había quitado los registros (y seguía recibiendo certificados y links de firma).
           [r.id, okT, error],
         );
         // Verificado: los registros pendientes de otras organizaciones para el mismo dominio ya no sirven.

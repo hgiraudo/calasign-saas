@@ -413,14 +413,28 @@ await test("zapier: suscripción, evento, datos de prueba y desuscripción", asy
   assert.deepEqual(subscribed.events, ["envelope.completed"]);
   assert.equal(subscribed.url, bundle.targetUrl);
   assert.equal(log[0].headers.Authorization, "Bearer cs_test_k");
-  const rows = op.perform(z, {
-    ...bundle,
-    cleanedRequest: { id: "e1", type: "envelope.completed", data: { envelope: { id: "env1", status: "completed", recipients: [] } } },
-  });
+  // Entrega firmada con el secreto de la suscripción, como la manda la API (t.cuerpo, HMAC-SHA256).
+  const delivery = (event, secret = sub.secret) => {
+    const content = JSON.stringify(event);
+    const t = Math.floor(Date.now() / 1000);
+    const v1 = createHmac("sha256", secret).update(`${t}.${content}`).digest("hex");
+    return {
+      ...bundle,
+      subscribeData: sub,
+      cleanedRequest: event,
+      rawRequest: { content, headers: { "Http-Calasign-Signature": `t=${t},v1=${v1}` } },
+    };
+  };
+  const completed = { id: "e1", type: "envelope.completed", data: { envelope: { id: "env1", status: "completed", recipients: [] } } };
+  const rows = op.perform(z, delivery(completed));
   assert.equal(rows[0].envelope_id, "env1");
   assert.equal(rows[0].signed_pdf, "hydrate:env1");
-  assert.deepEqual(op.perform(z, { ...bundle, cleanedRequest: { type: "webhook.test" } }), []);
-  assert.deepEqual(op.perform(z, { ...bundle, cleanedRequest: { id: "e2", type: "envelope.sent", data: { envelope: {} } } }), []);
+  assert.deepEqual(op.perform(z, delivery({ type: "webhook.test" })), []);
+  assert.deepEqual(op.perform(z, delivery({ id: "e2", type: "envelope.sent", data: { envelope: {} } })), []);
+  // Auditoría: sin secreto guardado o con otra firma, el evento se descarta (antes, sin secreto, se aceptaba cualquier POST).
+  const quiet = { ...z, console: { log() {} } };
+  assert.deepEqual(op.perform(quiet, { ...bundle, cleanedRequest: completed }), []);
+  assert.deepEqual(op.perform(quiet, delivery(completed, "whsec_otro")), []);
   const list = await op.performList(z, bundle);
   assert.equal(list[0].envelope_id, "env9");
   await op.performUnsubscribe(z, { ...bundle, subscribeData: sub });
@@ -650,6 +664,19 @@ await test("n8n: trigger crea y borra el webhook y verifica la firma HMAC", asyn
     [],
     `el borrado no debe fallar: ${JSON.stringify(ctx.logs)}`,
   );
+});
+
+await test("n8n: una URL base http o con ruta no recibe la API key (auditoría F2-84)", async () => {
+  const node = new CalaSign();
+  for (const baseUrl of ["http://api.calasign.example", "https://example.calasign.test/otra/ruta", "ftp://x"]) {
+    const ctx = n8nCtx(
+      { resource: "envelope", operation: "get", envelopeId: "env1" },
+      {},
+      { getCredentials: async () => ({ apiKey: "cs_test_k", baseUrl }) },
+    );
+    await assert.rejects(() => node.execute.call(ctx));
+    assert.equal(ctx.calls.length, 0, `sin pedidos a ${baseUrl}`);
+  }
 });
 
 await test("n8n: enviar desde plantilla, enviar PDF y descargar el firmado", async () => {

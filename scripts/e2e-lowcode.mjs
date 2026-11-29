@@ -336,7 +336,13 @@ const sig = hit.headers["calasign-signature"];
 const [, t, v1] = /t=(\d+),v1=([0-9a-f]+)/.exec(sig);
 assert(createHmac("sha256", sub.secret).update(`${t}.${hit.raw}`).digest("hex") === v1, "firma HMAC de la entrega");
 const ev = JSON.parse(hit.raw.toString());
-const rows = app.triggers.envelope_completed.operation.perform(z, { ...bundle, cleanedRequest: ev });
+// Como lo entrega Zapier: con el secreto de la suscripción y el pedido crudo (el trigger descarta lo que no puede verificar).
+const rows = app.triggers.envelope_completed.operation.perform(z, {
+  ...bundle,
+  subscribeData: sub,
+  cleanedRequest: ev,
+  rawRequest: { content: hit.raw.toString(), headers: { "Http-Calasign-Signature": sig } },
+});
 assert(
   rows[0].envelope_id === sent.id && rows[0].metadata.externalId === "CRM-42" && rows[0].signed_pdf?.hydrate?.envelopeId === sent.id,
   "Zapier: evento aplanado con el PDF como archivo",

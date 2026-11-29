@@ -100,7 +100,9 @@ function hookTrigger({ key, noun, label, description, events }) {
       },
       perform: (z, bundle) => {
         const secret = bundle.subscribeData && bundle.subscribeData.secret;
-        if (secret && !signatureOk(secret, bundle.rawRequest)) {
+        // Sin secreto guardado no se puede verificar: se descarta (antes se aceptaba cualquier POST a la URL del hook).
+        // La suscripción siempre lo guarda (performSubscribe devuelve { webhook, secret }).
+        if (!secret || !signatureOk(secret, bundle.rawRequest)) {
           z.console.log("CalaSign: firma del webhook inválida, evento descartado");
           return [];
         }

@@ -17,7 +17,13 @@ export function credentialType(ctx: Ctx, itemIndex = 0): "calaSignApi" | "calaSi
 
 export async function baseUrl(ctx: Ctx, itemIndex = 0): Promise<string> {
   const creds = await ctx.getCredentials(credentialType(ctx, itemIndex));
-  return String(creds.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const url = String(creds.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, "");
+  // The API key travels to this URL: https only (or http to this machine), no path. A typo or an http:// URL sent the
+  // key in clear text or to another host (same rule as the MCP bundle).
+  if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(url)) {
+    throw new Error("CalaSign: the base URL must be https://host (or http://localhost), without a path");
+  }
+  return url;
 }
 
 /** Pedido autenticado a la API de CalaSign. `body` Buffer = cuerpo crudo (multipart). */

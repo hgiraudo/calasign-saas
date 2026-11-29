@@ -507,11 +507,13 @@ export function renderTemplate(source: string, data: unknown, opts: RenderOption
       missing.add(path);
       return opts.missing === "placeholder" ? `[${path}]` : "";
     }
-    if (Array.isArray(v))
-      v = v
-        .map((x) => (isObj(x) ? "" : String(x)))
-        .filter(Boolean)
-        .join(", ");
+    if (Array.isArray(v)) {
+      const parts = v.map((x) => (isObj(x) ? "" : String(x))).filter(Boolean);
+      // Los elementos que no imprimen nada (objetos, vacíos) también se recorrieron: sin cobrarlos, {{a}} repetida
+      // sobre un arreglo de objetos ocupaba el proceso sin gastar presupuesto. Lo que sí imprime se cobra al salir.
+      charge(0, v.length - parts.length);
+      v = parts.join(", ");
+    }
     switch (filter) {
       case "upper":
         return String(v).toLocaleUpperCase(locale);
@@ -575,6 +577,12 @@ export function renderTemplate(source: string, data: unknown, opts: RenderOption
         const arr = lookup(n.path, scopes);
         if (!Array.isArray(arr)) {
           if (arr == null) missing.add(n.path);
+          continue;
+        }
+        // Un cuerpo vacío no genera nada, pero sus vueltas se cuentan igual (los nodos del cuerpo se cobran solos):
+        // sin esto, {{#each a}}{{#each a}}{{/each}}{{/each}} daba a.length² vueltas sin gastar presupuesto.
+        if (n.body.length === 0) {
+          charge(arr.length);
           continue;
         }
         arr.forEach((item, idx) =>

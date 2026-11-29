@@ -39,9 +39,12 @@ export const BRAND_TEMPLATE_VARIABLES = [
 ] as const;
 export type BrandTemplateVariable = (typeof BRAND_TEMPLATE_VARIABLES)[number];
 
-/** Reemplaza {{variable}} (con o sin espacios). Las desconocidas quedan vacías. */
+/**
+ * Reemplaza {{variable}} (con o sin espacios). Las desconocidas quedan vacías. Sólo claves propias de `vars`:
+ * {{constructor}} o {{toString}} imprimían la función heredada de Object.prototype.
+ */
 export function fillTemplate(tpl: string, vars: Partial<Record<string, string | null | undefined>>): string {
-  return tpl.replace(/\{\{\s*([a-zA-Z]+)\s*\}\}/g, (_m, k: string) => vars[k] ?? "");
+  return tpl.replace(/\{\{\s*([a-zA-Z]+)\s*\}\}/g, (_m, k: string) => (Object.hasOwn(vars, k) ? (vars[k] ?? "") : ""));
 }
 
 // ───────────────────────────── Esquemas de entrada ─────────────────────────────

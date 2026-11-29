@@ -237,19 +237,61 @@ function canonicalizeDocument(doc: Document, algorithm: string): string {
   return before + canonicalize(root, algorithm) + after;
 }
 
-function findById(doc: Document, id: string): Element | null {
-  const found = findAllById(doc, id);
-  return found[0] ?? null;
+/** El XML no se pudo leer (error fatal del parser). El mensaje no lleva contenido del documento. */
+export class XmlParseError extends Error {
+  constructor() {
+    super("XML mal formado");
+    this.name = "XmlParseError";
+  }
 }
 
-function findAllById(doc: Document, id: string): Element[] {
+/**
+ * Parsea sin escribir nada en la consola: por defecto xmldom manda cada advertencia a console.error con el texto del
+ * documento (nombres y valores de atributos: datos personales de un XML ajeno en los logs, megabytes con un XML mal
+ * formado a propósito). Las advertencias y los errores recuperables se descartan como antes; un error fatal (etiqueta
+ * de cierre que no corresponde, atributo repetido) lanza XmlParseError. El aviso se anota y se lanza al terminar:
+ * una excepción propia lanzada desde el manejador xmldom la atrapa y sigue.
+ */
+function parseXml(xml: string): Document {
+  let fatal = false;
+  const ignore = () => {};
+  const doc = new DOMParser({
+    errorHandler: {
+      warning: ignore,
+      error: ignore,
+      fatalError: () => {
+        fatal = true;
+      },
+    },
+  }).parseFromString(xml, "text/xml");
+  if (fatal || !doc) throw new XmlParseError();
+  return doc;
+}
+
+function findById(doc: Document, id: string): Element | null {
   const all = doc.getElementsByTagName("*");
-  const out: Element[] = [];
   for (let i = 0; i < all.length; i++) {
     const e = all[i];
-    if (e.getAttribute("Id") === id || e.getAttribute("ID") === id || e.getAttribute("id") === id) out.push(e);
+    if (e.getAttribute("Id") === id || e.getAttribute("ID") === id || e.getAttribute("id") === id) return e;
   }
-  return out;
+  return null;
+}
+
+/** Índice de los elementos por su Id / ID / id, armado en una sola pasada (un elemento cuenta una vez por valor). */
+function indexById(doc: Document): Map<string, Element[]> {
+  const index = new Map<string, Element[]>();
+  const all = doc.getElementsByTagName("*");
+  for (let i = 0; i < all.length; i++) {
+    const e = all[i];
+    const ids = new Set<string>();
+    for (const name of ["Id", "ID", "id"]) if (e.hasAttribute(name)) ids.add(e.getAttribute(name) ?? "");
+    for (const id of ids) {
+      const list = index.get(id);
+      if (list) list.push(e);
+      else index.set(id, [e]);
+    }
+  }
+  return index;
 }
 
 function firstChildNS(el: Element, ns: string, local: string): Element | null {
@@ -323,7 +365,7 @@ export async function signXml(xml: string, signer: XmlSigner, options: XmlSignOp
   const role = options.signerRole !== undefined ? options.signerRole : p.signerRole;
   const signingTime = options.signingTime ?? new Date();
 
-  const doc = new DOMParser().parseFromString(xml, "text/xml");
+  const doc = parseXml(xml);
   const root = doc.documentElement;
   if (!root) throw new Error("XML inválido");
 
@@ -410,7 +452,7 @@ export async function signXml(xml: string, signer: XmlSigner, options: XmlSignOp
         `El XML de ${options.profile === "sunat-cpe" ? "SUNAT" : "la DIAN"} necesita un ext:UBLExtensions/ext:UBLExtension/ext:ExtensionContent vacío para la firma`,
       );
   }
-  const fragment = new DOMParser().parseFromString(sigXml, "text/xml").documentElement!;
+  const fragment = parseXml(sigXml).documentElement!;
   const sigEl = doc.importNode(fragment, true) as Element;
   parent.appendChild(sigEl);
 
@@ -457,7 +499,12 @@ export interface XmlVerifyResult {
  * Para evaluar la confianza afuera (verifyXml no la evalúa); uno ilegible se omite.
  */
 export function signatureCertificates(xml: string): Uint8Array[] {
-  const doc = new DOMParser().parseFromString(xml, "text/xml");
+  let doc: Document;
+  try {
+    doc = parseXml(xml);
+  } catch {
+    return []; // mal formado: verifyXml ya lo informa en errors
+  }
   const sigEl = descendantsNS(doc, NS.ds, "Signature")[0];
   if (!sigEl) return [];
   const out: Uint8Array[] = [];
@@ -473,16 +520,42 @@ export function signatureCertificates(xml: string): Uint8Array[] {
   return out;
 }
 
-/** Verifica la primera ds:Signature del documento (enveloped). No valida la cadena de confianza (ver signatureCertificates). */
+/**
+ * Tope de ds:Reference por firma. Una firma XAdES legítima tiene 2 o 3 (documento, KeyInfo, SignedProperties); cada
+ * referencia cuesta una canonicalización, y sin tope un XML de 200 KB con 200 referencias ocupaba el proceso 40 s.
+ */
+export const MAX_REFERENCES = 16;
+
+/**
+ * Verifica la primera ds:Signature del documento (enveloped). No valida la cadena de confianza (ver signatureCertificates).
+ * Nunca lanza por el contenido del XML: lo que no se puede leer o verificar sale como `valid: false` con su motivo.
+ */
 export function verifyXml(xml: string): XmlVerifyResult {
   const errors: string[] = [];
-  const doc = new DOMParser().parseFromString(xml, "text/xml");
+  const invalid = (error: string): XmlVerifyResult => ({
+    valid: false,
+    signatureValid: false,
+    references: [],
+    signer: null,
+    xades: null,
+    errors: [error],
+  });
+  let doc: Document;
+  try {
+    doc = parseXml(xml);
+  } catch (e) {
+    if (e instanceof XmlParseError) return invalid(e.message);
+    throw e;
+  }
   const sigEl = descendantsNS(doc, NS.ds, "Signature")[0];
-  if (!sigEl) return { valid: false, signatureValid: false, references: [], signer: null, xades: null, errors: ["sin ds:Signature"] };
+  if (!sigEl) return invalid("sin ds:Signature");
   const signedInfo = firstChildNS(sigEl, NS.ds, "SignedInfo");
   // Una ds:Signature sin SignedInfo es inválida, no un error interno (/v1/xml/verify respondía 500).
-  if (!signedInfo)
-    return { valid: false, signatureValid: false, references: [], signer: null, xades: null, errors: ["ds:Signature sin ds:SignedInfo"] };
+  if (!signedInfo) return invalid("ds:Signature sin ds:SignedInfo");
+  const refEls = descendantsNS(signedInfo, NS.ds, "Reference");
+  // Antes de calcular nada: el costo de verificar es proporcional a las referencias por el tamaño del documento.
+  if (refEls.length > MAX_REFERENCES) return invalid(`demasiadas referencias en ds:SignedInfo (${refEls.length}, máximo ${MAX_REFERENCES})`);
+  if (refEls.filter((ref) => (ref.getAttribute("URI") ?? "") === "").length > 1) return invalid('más de una referencia URI="" en ds:SignedInfo');
   const c14nAlg = firstChildNS(signedInfo, NS.ds, "CanonicalizationMethod")?.getAttribute("Algorithm") ?? ALG.c14n;
   const certB64 = descendantsNS(sigEl, NS.ds, "X509Certificate")[0]?.textContent?.replace(/\s+/g, "") ?? "";
   let cert: X509Certificate | null = null;
@@ -496,7 +569,8 @@ export function verifyXml(xml: string): XmlVerifyResult {
   // SignedProperties que efectivamente cubre la firma (destino de su referencia): las propiedades se leen de ahí y no del
   // primer SignedProperties que aparezca, que podría ser uno agregado sin firmar dentro de otro ds:Object.
   let signedPropsTarget: Element | null = null;
-  for (const ref of descendantsNS(signedInfo, NS.ds, "Reference")) {
+  let byId: Map<string, Element[]> | null = null; // se arma una sola vez, con la primera referencia por Id
+  for (const ref of refEls) {
     const uri = ref.getAttribute("URI") ?? "";
     const type = ref.getAttribute("Type");
     const algUri = firstChildNS(ref, NS.ds, "DigestMethod")?.getAttribute("Algorithm") ?? ALG.sha256;
@@ -507,7 +581,8 @@ export function verifyXml(xml: string): XmlVerifyResult {
     let target: Element | null;
     let canonical: string | null = null;
     if (uri === "") {
-      const clone = new DOMParser().parseFromString(xml, "text/xml");
+      // A lo sumo una vez por verificación (más de una referencia URI="" ya se rechazó arriba).
+      const clone = parseXml(xml);
       const s = descendantsNS(clone, NS.ds, "Signature")[0];
       if (transforms.includes(ALG.enveloped)) s?.parentNode?.removeChild(s);
       target = clone.documentElement;
@@ -515,7 +590,8 @@ export function verifyXml(xml: string): XmlVerifyResult {
     } else {
       // Un Id repetido permite "envolver" la firma (signature wrapping): la referencia apuntaría a un elemento y el
       // lector del documento leería el otro. Se rechaza.
-      const matches = findAllById(doc, uri.replace(/^#/, ""));
+      byId ??= indexById(doc);
+      const matches = byId.get(uri.replace(/^#/, "")) ?? [];
       if (matches.length > 1) errors.push(`Id repetido en el documento: "${uri}"`);
       target = matches.length === 1 ? matches[0] : null;
       if (target) canonical = canonicalize(target, refC14n);
@@ -531,10 +607,25 @@ export function verifyXml(xml: string): XmlVerifyResult {
   if (cert) {
     const value = Buffer.from(firstChildNS(sigEl, NS.ds, "SignatureValue")?.textContent?.replace(/\s+/g, "") ?? "", "base64");
     const sigMethod = firstChildNS(signedInfo, NS.ds, "SignatureMethod")?.getAttribute("Algorithm");
-    const v = createVerify(sigMethod === ALG.rsaSha1 ? "RSA-SHA1" : "RSA-SHA256");
-    v.update(canonicalize(signedInfo, c14nAlg));
-    signatureValid = v.verify(cert.publicKey, value);
-    if (!signatureValid) errors.push("SignatureValue no verifica");
+    // Con una clave que no es RSA (Ed25519, EC…) createVerify lanza «Unsupported crypto operation»: es una firma
+    // inválida con su motivo, no un error interno (/v1/xml/verify respondía 500).
+    let keyType: string | undefined;
+    try {
+      keyType = cert.publicKey.asymmetricKeyType;
+    } catch {
+      keyType = undefined;
+    }
+    if (keyType !== "rsa") errors.push(`solo se verifican firmas RSA (el certificado de KeyInfo tiene una clave ${keyType ?? "ilegible"})`);
+    else {
+      try {
+        const v = createVerify(sigMethod === ALG.rsaSha1 ? "RSA-SHA1" : "RSA-SHA256");
+        v.update(canonicalize(signedInfo, c14nAlg));
+        signatureValid = v.verify(cert.publicKey, value);
+      } catch {
+        signatureValid = false;
+      }
+      if (!signatureValid) errors.push("SignatureValue no verifica");
+    }
   }
 
   let xades: XmlVerifyResult["xades"] = null;
@@ -560,7 +651,7 @@ export function verifyXml(xml: string): XmlVerifyResult {
 
   // La firma tiene que cubrir el documento entero (referencia URI="" con la transformación enveloped): una firma que
   // solo referencia elementos sueltos (KeyInfo, SignedProperties…) no prueba nada sobre el contenido del documento.
-  const coversDocument = descendantsNS(signedInfo, NS.ds, "Reference").some(
+  const coversDocument = refEls.some(
     (ref) =>
       (ref.getAttribute("URI") ?? "") === "" && descendantsNS(ref, NS.ds, "Transform").some((t) => t.getAttribute("Algorithm") === ALG.enveloped),
   );

@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DOMImplementation } from "@xmldom/xmldom";
 import { SignedXml } from "xml-crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { LocalKeyProvider } from "@calasign/pdf";
 import { startLab, type LabPki, type LabServer } from "@calasign/pdf/lab";
-import { DIAN_POLICY_V2, signXml, verifyXml, type XmlProfile } from "../src";
+import { DIAN_POLICY_V2, MAX_REFERENCES, signXml, signatureCertificates, verifyXml, XmlParseError, type XmlProfile } from "../src";
 
 const VERIFIER = fileURLToPath(new URL("./verify_xmldsig.py", import.meta.url));
 
@@ -225,5 +226,108 @@ describe("firma XML", () => {
 
   it("XAdES-EPES sin política es un error", async () => {
     await expect(signXml(ECF, signer, { profile: "xades-epes" })).rejects.toThrow(/política/);
+  });
+});
+
+// Auditoría (28-Nov-2026): entradas hostiles a verifyXml / signXml. Todo llega por POST /v1/xml/verify y /v1/xml/sign.
+describe("XML hostil", () => {
+  const DS = "http://www.w3.org/2000/09/xmldsig#";
+  /** Un documento con relleno y una ds:Signature con `refs` referencias iguales (sin firmar: sólo importa el costo). */
+  const conReferencias = (fillerBytes: number, refs: number, uri: string, transforms = "") =>
+    `<a>${"<b>x</b>".repeat(Math.floor(fillerBytes / 8))}<ds:Signature xmlns:ds="${DS}"><ds:SignedInfo>${`<ds:Reference URI="${uri}">${transforms}</ds:Reference>`.repeat(
+      refs,
+    )}</ds:SignedInfo></ds:Signature></a>`;
+  const medir = <T>(f: () => T): { ms: number; r: T } => {
+    const t0 = performance.now();
+    const r = f();
+    return { ms: performance.now() - t0, r };
+  };
+
+  it('muchas referencias URI="" no vuelven a parsear el documento por cada una: inválida y rápido', () => {
+    // Antes: 100 KB con 60 referencias tardaba varios segundos (200 KB con 200, 39,7 s).
+    const { ms, r } = medir(() => verifyXml(conReferencias(100_000, 60, "")));
+    expect(r.valid).toBe(false);
+    expect(r.errors.join(" ")).toMatch(/demasiadas referencias/);
+    expect(ms).toBeLessThan(1500);
+  });
+
+  it('muchas referencias URI="#x" no recorren el documento por cada una: inválida y rápido', () => {
+    const { ms, r } = medir(() => verifyXml(conReferencias(200_000, 2000, "#x")));
+    expect(r.valid).toBe(false);
+    expect(r.errors.join(" ")).toMatch(/demasiadas referencias/);
+    expect(ms).toBeLessThan(1500);
+  });
+
+  it('dentro del tope, más de una referencia URI="" es inválida (el documento se canonicaliza una sola vez)', () => {
+    const { ms, r } = medir(() => verifyXml(conReferencias(200_000, 16, "")));
+    expect(r.valid).toBe(false);
+    expect(r.errors.join(" ")).toMatch(/más de una referencia URI=""/);
+    expect(ms).toBeLessThan(1500);
+  });
+
+  it("el tope es exacto: 16 referencias se evalúan, 17 no", () => {
+    const en = verifyXml(conReferencias(8, MAX_REFERENCES, "#x"));
+    expect(en.valid).toBe(false);
+    expect(en.references).toHaveLength(MAX_REFERENCES);
+    expect(en.errors.join(" ")).not.toMatch(/demasiadas referencias/);
+    const pasado = verifyXml(conReferencias(8, MAX_REFERENCES + 1, "#x"));
+    expect(pasado.references).toEqual([]);
+    expect(pasado.errors).toEqual(["demasiadas referencias en ds:SignedInfo (17, máximo 16)"]);
+  });
+
+  it("las referencias por Id usan un índice armado una sola vez (Id, ID e id; un Id repetido se sigue rechazando)", () => {
+    // Antes: cada referencia recorría el documento entero (16 referencias sobre 5,5 MB: 22 s).
+    const proto = Object.getPrototypeOf(new DOMImplementation().createDocument(null, "a", null)) as Document;
+    const spy = vi.spyOn(proto, "getElementsByTagName");
+    try {
+      const xml = conReferencias(800, 16, "#x").replace("<b>x</b>", '<b ID="x">x</b><c id="x"/>');
+      const r = verifyXml(xml);
+      expect(r.valid).toBe(false);
+      expect(r.references).toHaveLength(16);
+      expect(r.errors.filter((e) => e === 'Id repetido en el documento: "#x"')).toHaveLength(16);
+      expect(spy.mock.calls.filter(([name]) => name === "*")).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("una firma legítima (3 referencias) sigue verificando", async () => {
+    const signed = await signXml(UBL_INVOICE, signer, { profile: "dian-fe" });
+    const r = verifyXml(signed);
+    expect(r.errors).toEqual([]);
+    expect(r.valid).toBe(true);
+    expect(r.references).toHaveLength(3);
+    expect(r.references.every((x) => x.valid)).toBe(true);
+  });
+
+  it("un XML mal formado no escribe su contenido en la consola y da un error tipado", async () => {
+    const spies = [vi.spyOn(console, "error"), vi.spyOn(console, "warn"), vi.spyOn(console, "log")];
+    try {
+      // Advertencias y errores no fatales de xmldom (atributo sin comillas, etiqueta sin cerrar): antes iban a console.error.
+      const leve = verifyXml(`<Factura><Cliente nombre="Juana Ejemplo" dni=30111222 >x</Cliente></Factura`);
+      expect(leve.valid).toBe(false);
+      // Error fatal (atributo repetido): la verificación responde inválida con motivo y la firma falla con XmlParseError.
+      const fatal = `<Factura><Cliente dni="30111222" dni="30111223">x</Cliente></Factura>`;
+      const r = verifyXml(fatal);
+      expect(r.valid).toBe(false);
+      expect(r.errors).toEqual(["XML mal formado"]);
+      expect(signatureCertificates(fatal)).toEqual([]);
+      await expect(signXml(fatal, signer, { profile: "xades-bes" })).rejects.toBeInstanceOf(XmlParseError);
+      for (const s of spies) expect(s).not.toHaveBeenCalled();
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+  });
+
+  it("un certificado Ed25519 en KeyInfo da firma inválida con motivo, no una excepción", () => {
+    // Certificado autofirmado de laboratorio (CN=x), sólo la parte pública.
+    const ed25519 =
+      "MIIBLDCB36ADAgECAhQSX/rNYEXu6RV7AJcYTsrRf7/l6DAFBgMrZXAwDDEKMAgGA1UEAwwBeDAeFw0yNjExMjkwMTA2MDFaFw0yNjExMzAwMTA2MDFaMAwxCjAIBgNVBAMMAXgwKjAFBgMrZXADIQA5qIb8Co9LnKYK27tgi1SZm4aEdbH3y1pp80K8UkaRQaNTMFEwHQYDVR0OBBYEFDAUDMbB9+NnyBRNJOWj5zCAaDjLMB8GA1UdIwQYMBaAFDAUDMbB9+NnyBRNJOWj5zCAaDjLMA8GA1UdEwEB/wQFMAMBAf8wBQYDK2VwA0EAH75MJylKJqBmJqVBnz9VUMIVkb6KzOyq5fWoQBXRJtdvfhBjJP/LZKRqNeWmpxcB+WdNtJ3f+tJbTeUCe9cEDA==";
+    const xml = `<a><ds:Signature xmlns:ds="${DS}"><ds:SignedInfo><ds:Reference URI=""><ds:DigestValue>x</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>AAAA</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>${ed25519}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature></a>`;
+    const r = verifyXml(xml);
+    expect(r.valid).toBe(false);
+    expect(r.signatureValid).toBe(false);
+    expect(r.errors.join(" ")).toMatch(/solo se verifican firmas RSA/);
+    expect(r.signer?.subject).toBe("CN=x");
   });
 });

@@ -152,7 +152,7 @@ días; `qs` y `@eslint/plugin-kit` ya estaban en las 11 del 5-Nov y no tenían f
 |---|---|---|---|---|---|
 | `hono` 4.13.13 (vía `@modelcontextprotocol/sdk`, rango `^4.11.4`) | 4 moderadas, 1 baja: `mount()`, `RegExpRouter`, `csrf()`, `validator('form')`, helper `css` | Baja: la API no usa el router ni los middlewares de Hono (rutea Fastify) | 4.13.16 | 1-Nov-2026 | ✅ **Subido el 15-Nov-2026 a 4.13.16** (sólo el lockfile; 4.13.17 y 4.13.18 tienen menos de 14 días). `pnpm update hono@4.13.16` no toca una dependencia transitiva: se puso `"hono": "4.13.16"` en `pnpm.overrides`, `pnpm install`, y se sacó el override; el lockfile conserva 4.13.16 porque cumple el `^4.11.4` del SDK |
 | `@hono/node-server` 2.1.5 (ídem) | 2 moderadas: `\` como separador de path, `ECONNRESET` en un upgrade de WebSocket | Baja: sólo `getRequestListener` en el transporte MCP de Node (`modules/mcp/index.ts`), detrás de Fastify, sin WebSocket | 2.1.6 | 2-Nov-2026 | ✅ **Subido el 16-Nov-2026 a 2.1.6** (sólo el lockfile, con el mismo override temporal que `hono`; 2.1.7 y 2.1.8 son del 11 y 12-Nov) |
-| `node-forge` 1.4.1 (directo en `apps/api` y `packages/firmador`, fijado exacto) | 3 moderadas (ReDoS en `forge.http`, dos caídas del cliente TLS), 1 baja (Ed25519) | Baja: sólo se leen `.p12`; no se usa `forge.http`, `forge.tls` ni Ed25519 | 1.4.3 | 4-Nov-2026 | **18-Nov-2026** |
+| `node-forge` 1.4.1 (directo en `apps/api` y `packages/firmador`, fijado exacto) | 3 moderadas (ReDoS en `forge.http`, dos caídas del cliente TLS), 1 baja (Ed25519) | Baja: sólo se leen `.p12`; no se usa `forge.http`, `forge.tls` ni Ed25519 | 1.4.3 | 4-Nov-2026 | ✅ **Subido el 29-Nov-2026 a 1.4.3** en los dos `package.json` (cumplía los 14 días desde el 18-Nov, pero el mantenimiento diario no corrió del 17 al 28-Nov; 1.4.4 es del 23-Nov y todavía no los cumple) |
 | `qs` 6.15.1 (sólo dev: `@stryker-mutator/core` → `typed-rest-client` 2.3.1, que lo fija exacto) | 4 moderadas | Ninguna en producción: el test de mutación no recibe entradas de afuera | 6.16.1 | 14-Oct-2026 | Sin camino patch/minor: Stryker 10.1 sigue en `typed-rest-client ~2.3.0`; se va con la subida de Stryker que traiga `typed-rest-client` 3 (ya pide `qs ^6.16.1`) |
 | `@eslint/plugin-kit` 0.2.8 (dev) | 1 baja (ReDoS en comentarios de configuración) | Ninguna: corre sobre el código propio | 0.3.4 (0.x: cambio de menor = mayor) | 2025 | Con la próxima subida de ESLint |
 
@@ -161,6 +161,9 @@ la alta de `zod` ignorada).
 
 **16-Nov-2026**, con `@hono/node-server` 2.1.6: osv-scanner pasa de 17 a **15**; `pnpm audit --prod`, de 11 a 9.
 Quedan `node-forge` (18-Nov) y las que no tienen camino patch/minor.
+
+**29-Nov-2026**, con `node-forge` 1.4.3: `pnpm audit --prod` pasa de 9 a **5** (0 críticas, la alta de `zod` ignorada;
+quedan las 4 moderadas de `glob`, `minimatch` y `react-router`, que piden un major) y osv-scanner, de 15 a **11**.
 
 ### 5.2 Herramientas de SAST y DAST (sin Docker)
 

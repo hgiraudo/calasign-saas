@@ -73,15 +73,15 @@ export interface SignatureReport {
   chain: { trusted: boolean; anchor: string | null; entries: ChainEntry[]; timeValid?: boolean; revoked?: boolean; revocationUnknown?: boolean };
   level: PadesLevel | null;
   /**
-   * Algoritmos débiles: resumen SHA-1 o MD5 (de la firma, del sello de tiempo o de un certificado de la cadena que no es
-   * la raíz) o clave RSA de menos de 2048 bits. La firma puede verificar, pero ya no prueba nada: no cuenta para
+   * Algoritmos débiles: resumen SHA-1 o MD5 (de la firma, también en los parámetros de RSA-PSS, del sello de tiempo o de
+   * un certificado de la cadena que no es la raíz) o clave RSA de menos de 2048 bits. La firma puede verificar, pero ya no prueba nada: no cuenta para
    * summary.allValid ni summary.allTrusted. `weakAlgorithmReasons` dice cuáles.
    */
   weakAlgorithm: boolean;
   weakAlgorithmReasons: string[];
   /**
-   * Lo que no se pudo comprobar sin que eso invalide la firma (p. ej. un signingCertificateV2 con un resumen que no se
-   * soporta, como SHA-224 o SHA-3). Solo si hay alguna.
+   * Lo que no se pudo comprobar, o no corresponde, sin que eso invalide la firma (p. ej. un signingCertificateV2 con un
+   * resumen que no se soporta, como SHA-224 o SHA-3, o un firmante cuyo keyUsage no incluye firmar). Solo si hay alguna.
    */
   warnings?: string[];
 }
@@ -131,13 +131,44 @@ const WEAK_SIGNATURE_ALGS: Record<string, string> = {
   "1.2.840.10040.4.3": "DSA con SHA-1",
 };
 const OID_RSA = "1.2.840.113549.1.1.1";
+const OID_RSA_PSS = "1.2.840.113549.1.1.10";
+
+/**
+ * Nombre del algoritmo de firma si es débil. En RSA-PSS el resumen no va en el OID sino en los parámetros
+ * (RSASSA-PSS-params, RFC 4055), y si no lo traen es SHA-1: sin mirarlos, una firma PSS con SHA-1 pasaba sin marca.
+ * Parámetros ausentes o ilegibles no se marcan: esa firma no verifica.
+ */
+function weakSignatureAlgorithm(alg: pkijs.AlgorithmIdentifier | undefined): string | undefined {
+  const known = WEAK_SIGNATURE_ALGS[alg?.algorithmId ?? ""];
+  if (known || alg?.algorithmId !== OID_RSA_PSS || !alg.algorithmParams) return known;
+  try {
+    const d = WEAK_DIGESTS[new pkijs.RSASSAPSSParams({ schema: alg.algorithmParams }).hashAlgorithm.algorithmId];
+    return d ? `RSA-PSS con ${d}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Aviso si el certificado del firmante declara un uso de clave (keyUsage) que no incluye firmar: ni digitalSignature
+ * (bit 0) ni nonRepudiation/contentCommitment (bit 1). Sin la extensión no hay restricción y no se avisa. Es un aviso:
+ * la firma verifica igual (lo que la clave firmó no cambia), pero el emisor no la habilitó para eso.
+ */
+function signerKeyUsageWarning(c: pkijs.Certificate): string | null {
+  const ku = c.extensions?.find((e) => e.extnID === "2.5.29.15");
+  if (!ku) return null;
+  const bits = new Uint8Array((ku.parsedValue as asn1js.BitString | undefined)?.valueBlock?.valueHexView ?? []);
+  if ((bits[0] ?? 0) & 0xc0) return null;
+  const who = commonName(c.subject) ?? nameToString(c.subject);
+  return `El certificado de "${who}" no está habilitado para firmar: su uso de clave (keyUsage) no incluye digitalSignature ni nonRepudiation`;
+}
 
 /** Algoritmos débiles del firmante de un CMS (o de un token de sello de tiempo). */
 function weakCmsAlgorithms(sd: pkijs.SignedData, label: string, out: Set<string>) {
   const si = sd.signerInfos[0];
   const d = WEAK_DIGESTS[si?.digestAlgorithm.algorithmId ?? ""];
   if (d) out.add(`${label}: resumen ${d}`);
-  const a = WEAK_SIGNATURE_ALGS[si?.signatureAlgorithm.algorithmId ?? ""];
+  const a = weakSignatureAlgorithm(si?.signatureAlgorithm);
   if (a) out.add(`${label}: algoritmo ${a}`);
 }
 
@@ -152,7 +183,7 @@ function weakCertificate(c: pkijs.Certificate, out: Set<string>) {
       // clave ilegible: lo decide la verificación
     }
   }
-  const alg = WEAK_SIGNATURE_ALGS[c.signatureAlgorithm.algorithmId];
+  const alg = weakSignatureAlgorithm(c.signatureAlgorithm);
   if (alg && !isSelfSigned(c)) out.add(`certificado ${who}: firmado con ${alg}`);
 }
 
@@ -516,6 +547,8 @@ async function validatePdfUnbudgeted(pdf: Uint8Array, opts: ValidateOptions): Pr
       weakCmsAlgorithms(sd, "firma", weak);
       if (s.subFilter === "adbe.pkcs7.sha1" || s.subFilter === "adbe.x509.rsa_sha1") weak.add(`firma: SubFilter ${s.subFilter}`);
       if (signer) weakCertificate(signer, weak);
+      const usageWarning = signer && signerKeyUsageWarning(signer);
+      if (usageWarning) warnings.push(usageWarning);
       const tsToken = signatureTimestamp(sd);
       let timestamp: SignatureReport["timestamp"] = null;
       if (tsToken) {

@@ -4,8 +4,10 @@
 //  - Los textos del diccionario de firma (nombre, motivo, lugar) no pueden romperlo ni inyectarle claves.
 //  - Un certificado con cientos de URLs de OCSP/CRL no genera cientos de pedidos.
 //  - Un /DSS con "certificados" enormes no ocupa el hilo del validador público.
+//  - Al llevar un sello a B-LT, un OCSP que no dice nada del certificado no se incrusta ni lo da por cubierto (F2-46).
+//  - RSA-PSS con SHA-1 se marca como algoritmo débil, y un firmante cuyo keyUsage no permite firmar lleva un aviso (F2-50).
 import "reflect-metadata";
-import { webcrypto } from "node:crypto";
+import { KeyObject, constants, createHash, createPrivateKey, sign as nodeSign, webcrypto } from "node:crypto";
 import * as x509 from "@peculiar/x509";
 import { PDFDocument } from "pdf-lib";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -14,6 +16,8 @@ import {
   addCadesSignatureIncremental,
   addDssIncremental,
   addSignatureIncremental,
+  applyLtv,
+  buildSignedAttributes,
   readPdfSignatures,
   validatePdf,
 } from "../src/index";
@@ -253,5 +257,188 @@ describe("validador público: /DSS con elementos enormes", () => {
     const v = await validatePdf(pdf, { trustAnchors: [] });
     expect(performance.now() - t0).toBeLessThan(2000);
     expect(v.summary.count).toBe(0);
+  }, 120_000);
+});
+
+describe("B-LT: sólo se incrusta un OCSP que da un estado para ese certificado (F2-46)", () => {
+  /** PDF firmado por `persona` y un fetcher que responde `ocsp` a toda consulta OCSP y `crl` (si hay) a la CRL de la intermedia. */
+  async function scenario(ocspOf: (persona: Identity, otra: Identity) => Promise<Uint8Array>, withCrl: boolean) {
+    const persona = await pki.issue("Persona LTV");
+    const otra = await pki.issue("Otra LTV");
+    const provider = new LocalKeyProvider("x", persona.keyPem, persona.certPem + pki.intermediate.certPem + pki.root.certPem);
+    const signed = await addCadesSignatureIncremental(base, provider, { fieldName: "F1" });
+    const ocsp = await ocspOf(persona, otra);
+    const ca = new x509.X509Certificate(toAB(pki.intermediate.certDer));
+    const crl = await x509.X509CrlGenerator.create({
+      issuer: ca.subject,
+      thisUpdate: new Date(Date.now() - 60_000),
+      nextUpdate: new Date(Date.now() + 7 * 86_400_000),
+      entries: [],
+      signingKey: pki.intermediate.key,
+      signingAlgorithm: { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    });
+    const calls: string[] = [];
+    const fetcher = async (url: string) => {
+      calls.push(url);
+      if (url.endsWith("/ocsp")) return new Response(toAB(ocsp), { status: 200 });
+      if (withCrl && url.endsWith("/crl/intermediate.crl")) return new Response(crl.rawData, { status: 200 });
+      return new Response(null, { status: 404 });
+    };
+    const { pdf, report } = await applyLtv(signed, { level: "B-LT", extraCerts: [pki.root.certDer], fetcher });
+    const v = await validatePdf(pdf, { trustAnchors: [pki.root.certDer] });
+    return { report, calls, leaf: v.signatures[0].chain.entries[0].revocation };
+  }
+  // Respuesta "successful" firmada por otro titular, con estado "good" para el serial de ese otro: no dice nada del firmante.
+  const ajena = (_p: Identity, otra: Identity) => ocspGood(otra.certDer, pki.intermediate.certDer, otra);
+
+  it("una respuesta OCSP 'successful' que no es sobre el certificado no se incrusta: se sigue con la CRL", async () => {
+    const r = await scenario(ajena, true);
+    expect(r.report.ocsps).toBe(0);
+    expect(r.report.crls).toBe(1);
+    expect(r.calls.some((u) => u.endsWith("/crl/intermediate.crl"))).toBe(true);
+    expect(r.report.missingRevocation.some((m) => m.includes("Persona LTV"))).toBe(false);
+    expect(r.leaf).toMatchObject({ status: "good", source: "dss-crl" });
+  }, 120_000);
+
+  it("y si tampoco hay CRL, el certificado se informa como faltante (antes: cubierto, con un OCSP que no servía)", async () => {
+    const r = await scenario(ajena, false);
+    expect(r.report.ocsps).toBe(0);
+    expect(r.report.crls).toBe(0);
+    expect(r.report.missingRevocation.some((m) => m.includes("Persona LTV"))).toBe(true);
+    expect(r.leaf.status).toBe("not_checked");
+  }, 120_000);
+
+  it("la respuesta de la CA sobre ese certificado se sigue incrustando, sin pedir la CRL", async () => {
+    const r = await scenario(
+      (p) => ocspGood(p.certDer, pki.intermediate.certDer, { certDer: pki.intermediate.certDer, key: pki.intermediate.key }),
+      true,
+    );
+    expect(r.report.ocsps).toBe(1);
+    expect(r.report.crls).toBe(0);
+    expect(r.calls.some((u) => u.endsWith("/crl/intermediate.crl"))).toBe(false);
+    expect(r.report.missingRevocation.some((m) => m.includes("Persona LTV"))).toBe(false);
+    expect(r.leaf).toMatchObject({ status: "good", source: "dss-ocsp" });
+  }, 120_000);
+});
+
+describe("validador: RSA-PSS con SHA-1 y uso de clave del firmante (F2-50)", () => {
+  const OID_PSS = "1.2.840.113549.1.1.10";
+  const OID_SHA1 = "1.3.14.3.2.26";
+  const OID_MGF1 = "1.2.840.113549.1.1.8";
+  const algId = (oid: string, params?: unknown) =>
+    new asn1js.Sequence({ value: [new asn1js.ObjectIdentifier({ value: oid }), ...(params ? [params as never] : [])] });
+  const tagged = (n: number, value: unknown) => new asn1js.Constructed({ idBlock: { tagClass: 3, tagNumber: n }, value: [value as never] });
+  /** RSASSA-PSS-params: sin campos (todo por defecto: SHA-1, MGF1 con SHA-1, sal de 20) o los de `hashOid` con sal de `salt`. */
+  const pssParams = (hashOid?: string, salt?: number) =>
+    hashOid
+      ? new asn1js.Sequence({
+          value: [
+            tagged(0, algId(hashOid, new asn1js.Null())),
+            tagged(1, algId(OID_MGF1, algId(hashOid, new asn1js.Null()))),
+            tagged(2, new asn1js.Integer({ value: salt! })),
+          ],
+        })
+      : new asn1js.Sequence({ value: [] });
+
+  /** Firma CAdES con RSASSA-PSS sobre los atributos firmados (el resumen del documento es siempre SHA-256). */
+  async function signPss(id: { certDer: Uint8Array; keyPem: string }, hashName: "sha1" | "sha256", params: unknown): Promise<Uint8Array> {
+    const chain = [id.certDer, pki.intermediate.certDer, pki.root.certDer];
+    return addSignatureIncremental(base, {
+      type: "Sig",
+      fieldName: "F1",
+      sign: async (content) => {
+        const attrsDer = buildSignedAttributes(new Uint8Array(createHash("sha256").update(content).digest()), chain);
+        const sig = nodeSign(hashName, attrsDer, {
+          key: createPrivateKey(id.keyPem),
+          padding: constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: hashName === "sha1" ? 20 : 32,
+        });
+        const certs = chain.map(parseCert);
+        const attrs = (asn1js.fromBER(toAB(attrsDer)).result as asn1js.Set).valueBlock.value.map((v) => new pkijs.Attribute({ schema: v }));
+        const si = new pkijs.SignerInfo({
+          version: 1,
+          sid: new pkijs.IssuerAndSerialNumber({ issuer: certs[0].issuer, serialNumber: certs[0].serialNumber }),
+          digestAlgorithm: new pkijs.AlgorithmIdentifier({ algorithmId: OIDS.sha256 }),
+          signedAttrs: new pkijs.SignedAndUnsignedAttributes({ type: 0, attributes: attrs }),
+          signatureAlgorithm: new pkijs.AlgorithmIdentifier({ algorithmId: OID_PSS, algorithmParams: params as never }),
+          signature: new asn1js.OctetString({ valueHex: toAB(new Uint8Array(sig)) }),
+        });
+        const sd = new pkijs.SignedData({
+          version: 1,
+          digestAlgorithms: [new pkijs.AlgorithmIdentifier({ algorithmId: OIDS.sha256 })],
+          encapContentInfo: new pkijs.EncapsulatedContentInfo({ eContentType: "1.2.840.113549.1.7.1" }),
+          certificates: certs,
+          signerInfos: [si],
+        });
+        return new Uint8Array(new pkijs.ContentInfo({ contentType: OIDS.signedData, content: sd.toSchema(true) }).toSchema().toBER(false));
+      },
+    });
+  }
+
+  it("RSA-PSS con SHA-1 (parámetros por defecto o explícitos): verifica, pero queda marcada como algoritmo débil", async () => {
+    const p = await pki.issue("Firmante PSS SHA-1");
+    for (const params of [pssParams(), pssParams(OID_SHA1, 20)]) {
+      const v = await validatePdf(await signPss(p, "sha1", params), { trustAnchors: [pki.root.certDer] });
+      const s = v.signatures[0];
+      // El veredicto criptográfico no cambia: la firma verifica y la cadena llega a la raíz.
+      expect(s.integrity).toEqual({ valid: true });
+      expect(s.chain.trusted).toBe(true);
+      expect(s.weakAlgorithm).toBe(true);
+      expect(s.weakAlgorithmReasons).toEqual(["firma: algoritmo RSA-PSS con SHA-1"]);
+      expect(v.summary).toMatchObject({ anyWeakAlgorithm: true, allValid: false, allTrusted: false });
+    }
+  }, 120_000);
+
+  it("RSA-PSS con SHA-256 no se marca", async () => {
+    const p = await pki.issue("Firmante PSS SHA-256");
+    const v = await validatePdf(await signPss(p, "sha256", pssParams(OIDS.sha256, 32)), { trustAnchors: [pki.root.certDer] });
+    expect(v.signatures[0].integrity).toEqual({ valid: true });
+    expect(v.signatures[0]).toMatchObject({ weakAlgorithm: false, weakAlgorithmReasons: [] });
+    expect(v.summary).toMatchObject({ anyWeakAlgorithm: false, allValid: true, allTrusted: true });
+  }, 120_000);
+
+  /** Certificado de la intermedia del laboratorio con el keyUsage dado (o sin la extensión). */
+  async function issueWithKeyUsage(cn: string, usage: number | null) {
+    const alg = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", publicExponent: new Uint8Array([1, 0, 1]), modulusLength: 2048 };
+    const k = (await webcrypto.subtle.generateKey(alg, true, ["sign", "verify"])) as CryptoKeyPair;
+    const inter = new x509.X509Certificate(toAB(pki.intermediate.certDer));
+    const cert = await x509.X509CertificateGenerator.create({
+      serialNumber: "0b",
+      subject: `CN=${cn}`,
+      issuer: inter.subject,
+      notBefore: new Date(Date.now() - 60_000),
+      notAfter: new Date(Date.now() + 1e9),
+      signingKey: pki.intermediate.key,
+      publicKey: k.publicKey,
+      signingAlgorithm: alg,
+      extensions: usage === null ? [] : [new x509.KeyUsagesExtension(usage, true)],
+    });
+    const keyPem = KeyObject.from(k.privateKey).export({ type: "pkcs8", format: "pem" }) as string;
+    return new LocalKeyProvider("x", keyPem, cert.toString("pem") + "\n" + pki.intermediate.certPem + pki.root.certPem);
+  }
+  const validateWith = async (provider: LocalKeyProvider) =>
+    validatePdf(await addCadesSignatureIncremental(base, provider, { fieldName: "F1" }), { trustAnchors: [pki.root.certDer] });
+
+  it("firmante con keyUsage sin digitalSignature ni nonRepudiation: aviso en el informe, sin cambiar el veredicto", async () => {
+    const v = await validateWith(await issueWithKeyUsage("Sólo Cifrado", x509.KeyUsageFlags.keyEncipherment));
+    const s = v.signatures[0];
+    expect(s.integrity).toEqual({ valid: true });
+    expect(s.chain.trusted).toBe(true);
+    expect(s.weakAlgorithm).toBe(false);
+    expect(s.warnings).toHaveLength(1);
+    expect(s.warnings![0]).toMatch(/keyUsage/);
+    expect(v.summary).toMatchObject({ allValid: true, allTrusted: true });
+  }, 120_000);
+
+  it("sin la extensión keyUsage, o con digitalSignature o nonRepudiation, no hay aviso", async () => {
+    for (const usage of [null, x509.KeyUsageFlags.digitalSignature, x509.KeyUsageFlags.nonRepudiation | x509.KeyUsageFlags.keyEncipherment]) {
+      const v = await validateWith(await issueWithKeyUsage("Con Uso", usage));
+      expect(v.signatures[0].integrity, String(usage)).toEqual({ valid: true });
+      expect(v.signatures[0].warnings, String(usage)).toBeUndefined();
+    }
+    // El sello del laboratorio (digitalSignature + nonRepudiation) tampoco.
+    const v = await validateWith(new LocalKeyProvider("x", pki.seal.keyPem, pki.sealChainPem));
+    expect(v.signatures[0].warnings).toBeUndefined();
+    expect(v.summary.allTrusted).toBe(true);
   }, 120_000);
 });

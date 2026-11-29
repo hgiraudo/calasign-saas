@@ -17,6 +17,7 @@ import {
   pkijs,
   signatureTimestamp,
   signerCertOf,
+  statusFromOcsp,
   toAB,
   type Fetcher,
 } from "./pki";
@@ -89,7 +90,10 @@ export async function collectValidationData(pdf: Uint8Array, opts: Pick<LtvOptio
         continue;
       }
       const ocsp = await fetchOcsp(c, issuer, opts.fetcher);
-      if (ocsp) {
+      // Sólo cuenta la respuesta que da un estado para ESTE certificado con ESTE emisor (serial, CertID, firma del
+      // emisor o de su respondedor delegado, vigente hoy). Antes bastaba con que fuera "successful": una respuesta sobre
+      // otro serial o firmada por cualquiera se incrustaba, no se probaba la CRL y el faltante no se informaba.
+      if (ocsp && (await statusFromOcsp(ocsp, c, issuer, new Date()))) {
         data.ocsps.push(ocsp);
         // Certificados del respondedor (si es delegado) también van al DSS.
         try {

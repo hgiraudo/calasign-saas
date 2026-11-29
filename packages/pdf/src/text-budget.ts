@@ -6,7 +6,7 @@
 import { constants, inflateSync } from "node:zlib";
 import { PDFArray, PDFDocument, PDFName, PDFRawStream, PDFRef, type PDFObject } from "pdf-lib";
 import { InvalidPdfError } from "./inspect";
-import { DecodeBudgetError, structureWithinBudget, withDecodeBudget } from "./stream-budget";
+import { DecodeBudgetError, inflateDamagedCapped, structureWithinBudget, withDecodeBudget } from "./stream-budget";
 
 /** Total descomprimido admitido para los streams que pdf.js lee al extraer el texto. */
 export const MAX_TEXT_STREAM_BYTES = 48 * 1024 * 1024;
@@ -58,7 +58,11 @@ export async function textStreamBytes(pdf: Uint8Array, budget = MAX_TEXT_STREAM_
           data = inflateSync(data, { maxOutputLength: room, finishFlush: constants.Z_SYNC_FLUSH });
         } catch (e) {
           if (e instanceof RangeError) return null; // superó el tope
-          data = new Uint8Array(0); // datos dañados: pdf.js tampoco saca nada
+          // Datos dañados: pdf.js usa lo leído hasta el error, y descomprimirlo ya costó. Se cuenta lo que alcanzó a
+          // producir (antes contaba 0: 20 streams de 47 MB con la cola dañada pasaban el tope tras varios segundos).
+          const partial = inflateDamagedCapped(data, room);
+          if (!partial) return null;
+          data = partial;
           break;
         }
       } else if (HEX.has(f)) data = asciiHex(data);

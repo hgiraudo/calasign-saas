@@ -8,6 +8,7 @@ import {
   PDFDict,
   PDFDocument,
   PDFDropdown,
+  PDFHexString,
   PDFName,
   PDFNumber,
   PDFOperator,
@@ -17,6 +18,7 @@ import {
   PDFRawStream,
   PDFRef,
   PDFStream,
+  PDFString,
   PDFTextField,
   StandardFonts,
   concatTransformationMatrix,
@@ -401,22 +403,36 @@ const SAFE_ACTIONS = new Set(["URI", "GoTo", "Named"]);
 const SAFE_NAMED = new Set(["NextPage", "PrevPage", "FirstPage", "LastPage"]);
 const DROPPED_ANNOTS = new Set(["FileAttachment", "Sound", "Movie", "RichMedia", "Screen", "3D"]);
 
-/** Acción que se conserva: URI, GoTo o Named estándar, sin acciones encadenadas (/Next). */
+/**
+ * Destino de un enlace que se conserva: http, https o mailto. Sin esquema, sólo lo que empieza con "www." (pdf.js lo
+ * abre como http). `javascript:`, `file:`, `data:`, rutas de red o relativas (que un lector resuelve contra la ubicación
+ * del archivo) no: pdf.js no los abre, otros lectores sí. Se compara el comienzo tal cual está escrito (sin espacios
+ * iniciales): un esquema partido con tabulaciones o saltos de línea no coincide y se descarta.
+ */
+const SAFE_URI = /^(?:https?:|mailto:|www\.)/i;
+
+/** Acción que se conserva: URI (a un destino web o de correo), GoTo o Named estándar, sin acciones encadenadas (/Next). */
 function keepAction(ctx: PDFContext, a: PDFObject | undefined): boolean {
   const d = dictOf(ctx, a);
   const s = d && nameOf(ctx, d.get(N("S")));
   if (!d || !s || !SAFE_ACTIONS.has(s)) return false;
   if (s === "Named" && !SAFE_NAMED.has(nameOf(ctx, d.get(N("N"))) ?? "")) return false;
+  if (s === "URI") {
+    const uri = resolve(ctx, d.get(N("URI")));
+    if (!(uri instanceof PDFString || uri instanceof PDFHexString)) return false;
+    if (!SAFE_URI.test(uri.decodeText().replace(/^[\u0000-\u0020]+/, ""))) return false;
+  }
   d.delete(N("Next"));
   return true;
 }
 
 /**
  * Quita el contenido activo: /AF (archivos asociados) de cualquier diccionario y /EF (archivos embebidos) de toda
- * especificación de archivo; /AA de páginas y anotaciones; en /A solo quedan URI, GoTo
- * y Named estándar; se eliminan las anotaciones FileAttachment, Sound, Movie, RichMedia, Screen y 3D. Con `catalog`,
- * también /AA, /OpenAction que no sea un destino o un GoTo, /Names /JavaScript y /EmbeddedFiles, /Collection
- * (portafolio) y las acciones de los marcadores.
+ * especificación de archivo; /AA de páginas y anotaciones; en /A (y en /PA, la acción anterior de un enlace) solo quedan
+ * URI (http, https o mailto), GoTo y Named estándar; se eliminan las anotaciones FileAttachment, Sound, Movie, RichMedia,
+ * Screen y 3D, y las que no se ven en pantalla pero se imprimen. Con `catalog`, también /AA, /OpenAction que no sea un
+ * destino o un GoTo, /Names /JavaScript, /EmbeddedFiles, /AlternatePresentations y /Renditions, /URI (la base de los
+ * enlaces relativos), /Collection (portafolio) y las acciones de los marcadores.
  * (XFA va con el /AcroForm, que flattenForm elimina.)
  */
 export function stripActiveContent(doc: PDFDocument, catalog: boolean): void {
@@ -450,8 +466,14 @@ export function stripActiveContent(doc: PDFDocument, catalog: boolean): void {
     for (const a of annots.asArray()) {
       const d = dictOf(ctx, a);
       if (!d || DROPPED_ANNOTS.has(nameOf(ctx, d.get(N("Subtype"))) ?? "")) continue;
+      // Oculta en pantalla (Hidden = 2 o NoView = 32) y marcada para imprimir (Print = 4): el firmante no la ve en el
+      // visor y el PDF sellado impreso la muestra (un sello que tapa «100» con «999»). Se quita, como los campos ocultos
+      // en flattenForm. Lo habitual, /F 4 (sólo Print), es visible y queda.
+      const flags = numOf(ctx, d.get(N("F"))) ?? 0;
+      if (flags & 4 && (flags & 2 || flags & 32)) continue;
       d.delete(N("AA"));
       if (d.has(N("A")) && !keepAction(ctx, d.get(N("A")))) d.delete(N("A"));
+      if (d.has(N("PA")) && !keepAction(ctx, d.get(N("PA")))) d.delete(N("PA"));
       keep.push(a);
     }
     if (keep.length) {
@@ -465,6 +487,8 @@ export function stripActiveContent(doc: PDFDocument, catalog: boolean): void {
   const cat = doc.catalog;
   cat.delete(N("AA"));
   cat.delete(N("Collection"));
+  // /URI /Base: la base contra la que un lector resuelve los enlaces relativos (podía ser file:///).
+  cat.delete(N("URI"));
   const open = cat.get(N("OpenAction"));
   if (open !== undefined && !(resolve(ctx, open) instanceof PDFArray)) {
     const d = dictOf(ctx, open);
@@ -475,6 +499,9 @@ export function stripActiveContent(doc: PDFDocument, catalog: boolean): void {
   if (names) {
     names.delete(N("JavaScript"));
     names.delete(N("EmbeddedFiles"));
+    // Presentaciones (SlideShow, con sus recursos embebidos) y multimedia con nombre: pdf.js no los ejecuta, otros sí.
+    names.delete(N("AlternatePresentations"));
+    names.delete(N("Renditions"));
   }
   // Marcadores: /A con JavaScript, Launch, etc.
   const seen = new Set<PDFDict>();
@@ -689,9 +716,10 @@ const FILTER_KINDS: Record<string, CappedFilter> = {
 /**
  * Decodifica un stream con todos sus filtros en orden (también los nombres abreviados y los predictores de Flate/LZW,
  * que pdf-lib no aplica), con un tope de `max` bytes en cada paso. `null` si supera el tope o tiene un filtro o un
- * predictor que no se sabe decodificar: quien llama no puede saber qué dibuja un lector con él.
+ * predictor que no se sabe decodificar: quien llama no puede saber qué dibuja un lector con él. En `spent` se suma lo
+ * que se decodificó en cada paso (`max` en el que supera el tope), se devuelva o no.
  */
-function decodeStreamCapped(s: PDFRawStream, max: number): Uint8Array | null {
+function decodeStreamCapped(s: PDFRawStream, max: number, spent?: { bytes: number }): Uint8Array | null {
   const ctx = s.dict.context;
   const f = resolve(ctx, s.dict.get(N("Filter")));
   const filters = f instanceof PDFArray ? f.asArray() : [f];
@@ -707,6 +735,7 @@ function decodeStreamCapped(s: PDFRawStream, max: number): Uint8Array | null {
     const predictor = (parms && numOf(ctx, parms.get(N("Predictor")))) ?? 1;
     if (kind === "Flate") out = inflateCapped(out, max);
     else out = decodeFilterCapped(kind, out, max, (parms && numOf(ctx, parms.get(N("EarlyChange")))) ?? 1);
+    if (spent) spent.bytes += out ? out.length : max;
     if (out && predictor > 1 && (kind === "Flate" || kind === "LZW")) out = undoPredictor(ctx, parms!, out, predictor);
   }
   return out;
@@ -729,6 +758,14 @@ function streamData(s: PDFObject | undefined): Uint8Array | undefined {
 const MAX_MARKED_SCAN = 32 * 1024 * 1024;
 
 /**
+ * Tope por documento de lo que closeMarkedContent decodifica más lo que tokeniza, entre todas las páginas y todos los
+ * formularios. Sólo con el tope por stream, un PDF de 3 KB con formularios de 31 MB (doble Flate) ocupaba el worker de
+ * sellado más de un segundo por formulario, hasta 10.000. Un stream sin filtro y sin contenido marcado no descuenta
+ * (no se decodifica ni se tokeniza). Agotado el tope, lo que falta se trata como ilegible (FALLBACK_EMC).
+ */
+const MAX_MARKED_SCAN_TOTAL = 2 * MAX_MARKED_SCAN;
+
+/**
  * EMC que se agregan al final de una página cuyo contenido (o el de un formulario que dibuja) no se pudo leer: más
  * grande que el tope, o con un filtro o predictor que no se sabe decodificar. Como no se puede contar lo que queda
  * abierto, se cierra "de más": los EMC sobrantes son inocuos (pdf.js, poppler y MuPDF ignoran un EMC sin BDC/BMC
@@ -747,15 +784,17 @@ function mentionsMarkedContent(data: Uint8Array): boolean {
 /**
  * Contenido de un stream para buscar contenido marcado: un stream sin filtro se mira en sus bytes crudos (sin copiarlos
  * ni decodificarlos); con filtros se decodifican todos (decodeStreamCapped) con tope. `null` si no se puede leer (supera
- * `room` bytes, o filtro/predictor desconocido); con datos dañados, lo que se pudo leer (lo que dibuja un lector).
+ * `room` bytes, o filtro/predictor desconocido); con datos dañados, lo que se pudo leer (lo que dibuja un lector). En
+ * `spent` se suma lo que costó decodificar (nada para un stream sin filtro).
  */
-function markedScanData(s: PDFObject | undefined, room: number): Uint8Array | null {
+function markedScanData(s: PDFObject | undefined, room: number, spent: { bytes: number }): Uint8Array | null {
   if (s instanceof PDFRawStream && !s.dict.has(N("Filter"))) return s.contents.length > room ? null : s.contents;
   // Con filtro los datos codificados ocupan a lo sumo ~2 veces lo decodificado (ASCIIHex): más que eso ni se decodifica.
   if (s instanceof PDFRawStream && s.contents.length > room * 4) return null;
-  if (s instanceof PDFRawStream) return room > 0 ? decodeStreamCapped(s, room) : null;
+  if (s instanceof PDFRawStream) return room > 0 ? decodeStreamCapped(s, room, spent) : null;
   // Otro objeto (no stream, o un stream que armó pdf-lib en este proceso): lo que dé pdf-lib.
   const data = streamData(s) ?? new Uint8Array();
+  spent.bytes += data.length;
   return data.length > room ? null : data;
 }
 
@@ -767,10 +806,26 @@ function markedScanData(s: PDFObject | undefined, room: number): Uint8Array | nu
  * (también los widgets aplanados y los anidados): el EMC va al final de su stream. Se hace siempre, con o sin capas.
  * Rápido en el caso común: un stream sin "BDC" ni "BMC" no se tokeniza (y la página tampoco), y uno sin filtro se busca
  * en sus bytes crudos. Si la página o uno de sus formularios no se puede leer (más de MAX_MARKED_SCAN bytes, filtro o
- * predictor desconocido), no se sabe cuántos quedan abiertos: se agregan FALLBACK_EMC al final de la página.
+ * predictor desconocido, o agotado el tope del documento, MAX_MARKED_SCAN_TOTAL), no se sabe cuántos quedan abiertos:
+ * se agregan FALLBACK_EMC al final de la página.
  */
 export function closeMarkedContent(doc: PDFDocument): void {
   const ctx = doc.context;
+  /** Lo que queda del tope del documento (MAX_MARKED_SCAN_TOTAL). */
+  let left = MAX_MARKED_SCAN_TOTAL;
+  /** Contenido de un stream (markedScanData) dentro de `room` y de lo que queda del tope; descuenta lo decodificado. */
+  const read = (s: PDFObject | undefined, room: number): Uint8Array | null => {
+    const spent = { bytes: 0 };
+    const data = markedScanData(s, Math.max(0, Math.min(room, left)), spent);
+    left -= spent.bytes;
+    return data;
+  };
+  /** Descuenta del tope lo que se va a tokenizar; false si ya no entra (queda como ilegible). */
+  const canTokenize = (bytes: number): boolean => {
+    if (bytes > left) return false;
+    left -= bytes;
+    return true;
+  };
   /** Por formulario: si él o uno de sus anidados no se pudo leer (un formulario compartido se revisa una vez). */
   const formUnreadable = new Map<unknown, boolean>();
   const fixForms = (resources: PDFDict | undefined, depth: number): boolean => {
@@ -787,8 +842,10 @@ export function closeMarkedContent(doc: PDFDocument): void {
       formUnreadable.set(key, false); // en curso (ciclos)
       const form = resolve(ctx, raw);
       if (!(form instanceof PDFStream) || nameOf(ctx, form.dict.get(N("Subtype"))) !== "Form") continue;
-      const data = markedScanData(form, MAX_MARKED_SCAN);
-      const missing = data?.length && mentionsMarkedContent(data) ? unclosedMarkedContent(data) : 0;
+      const data = read(form, MAX_MARKED_SCAN);
+      const marked = !!data?.length && mentionsMarkedContent(data);
+      const tokenized = marked && canTokenize(data!.length);
+      const missing = data && tokenized ? unclosedMarkedContent(data) : 0;
       if (data && missing > 0) {
         const fixed = ctx.flateStream(Buffer.concat([Buffer.from(data), Buffer.from("\n" + "EMC\n".repeat(missing))]));
         for (const [k, v] of form.dict.entries()) {
@@ -798,7 +855,7 @@ export function closeMarkedContent(doc: PDFDocument): void {
         if (raw instanceof PDFRef) ctx.assign(raw, fixed);
         else xobjects!.set(name, fixed);
       }
-      const bad = fixForms(dictOf(ctx, form.dict.get(N("Resources"))), depth + 1) || data === null;
+      const bad = fixForms(dictOf(ctx, form.dict.get(N("Resources"))), depth + 1) || data === null || (marked && !tokenized);
       formUnreadable.set(key, bad);
       unreadable ||= bad;
     }
@@ -813,7 +870,7 @@ export function closeMarkedContent(doc: PDFDocument): void {
     let marked = false;
     let unreadable = false;
     for (const r of refs) {
-      const part = markedScanData(resolve(ctx, r), MAX_MARKED_SCAN - size);
+      const part = read(resolve(ctx, r), MAX_MARKED_SCAN - size);
       if (part === null) {
         unreadable = true;
         break;
@@ -823,6 +880,7 @@ export function closeMarkedContent(doc: PDFDocument): void {
       marked ||= mentionsMarkedContent(part);
     }
     unreadable = fixForms(dictOf(ctx, page.node.getInheritableAttribute(N("Resources"))), 0) || unreadable;
+    if (!unreadable && marked && !canTokenize(size)) unreadable = true;
     const missing = unreadable ? FALLBACK_EMC : marked ? unclosedMarkedContent(Buffer.concat(parts.flatMap((p) => [p, Buffer.from("\n")]))) : 0;
     if (missing > 0) {
       page.node.set(

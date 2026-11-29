@@ -9,6 +9,9 @@ import { constants, inflateSync } from "node:zlib";
 /** Total descomprimido admitido para los streams de objetos y de referencias de un PDF. */
 export const MAX_STRUCTURE_BYTES = 128 * 1024 * 1024;
 
+/** Lo más que puede producir, antes del error, un stream de objetos o de referencias con los datos dañados. */
+const MAX_DAMAGED_STRUCTURE_BYTES = 16 * 1024 * 1024;
+
 const decodeNames = (s: string) => s.replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 
 /** Hasta dónde se busca hacia atrás el "obj" que abre el diccionario de un stream. */
@@ -75,17 +78,25 @@ export function structureWithinBudget(pdf: Uint8Array, budget = MAX_STRUCTURE_BY
     if (buf[dataStart] === 0x0a) dataStart++;
     // Sin encabezado zlib válido zlib falla enseguida: datos dañados, lo decide quien carga el PDF.
     if (dataStart + 1 >= buf.length || (buf[dataStart] & 0x0f) !== 8 || ((buf[dataStart] << 8) | buf[dataStart + 1]) % 31 !== 0) continue;
-    try {
-      // Hasta el final del archivo: zlib se detiene al terminar el stream comprimido.
-      let out = buf.subarray(dataStart);
-      for (let i = 0; i < names.length; i++) {
+    // Hasta el final del archivo: zlib se detiene al terminar el stream comprimido.
+    let out: Uint8Array = buf.subarray(dataStart);
+    for (let i = 0; i < names.length; i++) {
+      try {
         out = inflateSync(out, { maxOutputLength: Math.max(1, remaining), finishFlush: constants.Z_SYNC_FLUSH });
+      } catch (e) {
+        if (e instanceof RangeError) return false; // superó el tope
+        // Datos dañados: zlib no devuelve lo que produjo antes del error, pero el trabajo ya se hizo (y pdf-lib, al
+        // cargar, lo repite). Sin descontarlo, 20 streams de 120 MB que terminan en un bloque inválido (2,4 MB de
+        // archivo) pasaban el tope después de ocupar el hilo ~7 s. Se mide con un decodificador más lento, así que
+        // hasta MAX_DAMAGED_STRUCTURE_BYTES: un stream estructural dañado que produce más que eso no entra. Si el PDF
+        // se puede leer lo decide quien lo carga.
+        const partial = inflateDamagedCapped(out, Math.max(1, Math.min(remaining, MAX_DAMAGED_STRUCTURE_BYTES)));
+        if (!partial) return false;
+        out = partial;
+        break;
       }
-      remaining -= out.length;
-    } catch (e) {
-      if (e instanceof RangeError) return false; // superó el tope
-      // Datos dañados: lo decide quien carga el PDF.
     }
+    remaining -= out.length;
     if (remaining <= 0) return false;
   }
   return true;
@@ -243,4 +254,15 @@ export function decodeFilterCapped(filter: CappedFilter, data: Uint8Array, max: 
     }
     return b.exceeded || out.length > max ? null : out;
   });
+}
+
+/**
+ * Lo que un Flate con datos dañados (bloque inválido, basura en el medio) alcanza a producir antes del error, para
+ * descontarlo de un tope: zlib tira el error sin devolver lo producido. Se decodifica con pdf-lib (decodeFilterCapped),
+ * que conserva lo leído hasta el error. Sin encabezado zlib válido ningún lector arranca: no produce nada. `null` si
+ * supera `max`.
+ */
+export function inflateDamagedCapped(data: Uint8Array, max: number): Uint8Array | null {
+  if (data.length < 2 || (data[0] & 0x0f) !== 8 || ((data[0] << 8) | data[1]) % 31 !== 0 || data[1] & 0x20) return new Uint8Array(0);
+  return decodeFilterCapped("Flate", data, max);
 }

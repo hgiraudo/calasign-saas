@@ -3,7 +3,7 @@
 > Rama `refactor/auditoria-20261128`, creada desde `main` en `70187ce` el 28-Nov-2026, en un worktree propio
 > (`~/cala/calasign-auditoria`: el checkout principal lo usan otras sesiones y los timers de QA y mantenimiento).
 > Este documento acumula todo lo que encuentre la auditoría. Estado: **Fases 0 (inventario) y 1 (código muerto)
-> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; 3, firma y evidencia; 4, `packages/pdf`; y 5, cobro y webhooks); las fases 3 a 7 todavía no empezaron.
+> terminadas; Fase 2 en curso** (hechos los bloques 1, `infra/` y `lib/`; 2, acceso, sesiones e identidad; 3, firma y evidencia; 4, `packages/pdf`; 5, cobro y webhooks; y 6, acuerdos, MCP, CRM, conectores e IA). Los bloqueos y caídas de los bloques 1 a 4 ya se llevaron a `main` aparte (F2-1, F2-2, F2-11 a F2-15, F2-23, F2-34 a F2-43); las fases 3 a 7 todavía no empezaron.
 >
 > No reemplaza a los documentos que ya existen: la arquitectura está en [`ARQUITECTURA.md`](ARQUITECTURA.md), las
 > reglas en [`estandares/`](estandares/README.md) y el pentest interno anterior en
@@ -21,6 +21,7 @@
   - [2.4 Fase 2, bloque 3: firma y evidencia](#24-fase-2-bloque-3-firma-y-evidencia)
   - [2.5 Fase 2, bloque 4: packages/pdf](#25-fase-2-bloque-4-packagespdf)
   - [2.6 Fase 2, bloque 5: cobro y webhooks](#26-fase-2-bloque-5-cobro-y-webhooks)
+  - [2.7 Fase 2, bloque 6: acuerdos, MCP, CRM, conectores, IA y formularios web](#27-fase-2-bloque-6-acuerdos-mcp-crm-conectores-ia-y-formularios-web)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -613,6 +614,82 @@ Los revisores las anotaron como decisiones ya tomadas o pendientes del producto;
 - De paso: las exportaciones CSV (`audit.ts`, `agreements/common.ts`) ya neutralizan la inyección de fórmulas, que
   había quedado anotada para revisar. Hay dos `csvCell` casi iguales: va a la Fase 3.
 
+### 2.7 Fase 2, bloque 6: acuerdos, MCP, CRM, conectores, IA y formularios web
+
+Unas 16.700 líneas. Leí enteros `app.ts`, `webforms.ts` y `public-intake.ts` (sin hallazgos de fondo). Dos revisores de
+sólo lectura leyeron enteros, uno `agreements/` y `mcp/` (más el motor de plantillas de `packages/shared` al que
+llegan) y el otro `crm/`, `connectors/` y `ai/`. Queda para el bloque siguiente el resto de la API (`data/`,
+`white-label/`, `devapi/` salvo eventos, `notifications/`, `storage-export`, `bulk`, `templates`, `experience`,
+`custom-domains`, `embed` y los módulos chicos).
+
+La clase de bug que más se repite sigue siendo la misma de los bloques anteriores: un regex cuadrático sobre un texto
+que elige otro y que no tiene tope de largo.
+
+#### Corregido
+
+| # | Dónde | Severidad | Qué pasaba | Fix | Test |
+|---|---|---|---|---|---|
+| F2-66 | `packages/shared/src/agreements-engine.ts:696` (`parseLocaleNumber`) | **alto** | **Un «número» de 80.000 caracteres bloqueaba la API 8 s; con 1 MB, unos 24 minutos (extrapolado).** El regex final es cuadrático y no había tope de largo. Con sesión, cualquiera que pueda crear sobres lo dispara con `POST /v1/document-templates/render` y un dato largo. **Sin sesión**, por el paso de formulario de un workflow de inicio público: los campos número aceptan 5.000 caracteres y hasta 40 campos, 2,6 s de CPU por pedido según la medición del revisor, y un valor inválido no consume el token | Tope de 200 caracteres antes de mirar nada y un regex lineal equivalente | `test/auditoria-bloque6.test.ts`, visto fallar (7,5 s) |
+| F2-62 | `ai/heuristics.ts:65-81` | medio | **Detección de campos: un rótulo larguísimo bloqueaba el hilo.** El tope de 140 caracteres se aplicaba a la línea y no al rótulo de la línea de abajo, sobre el que corre un recorte cuadrático: 50.000 «:» eran 4 s; 200.000, 73 s. Lo dispara cualquier miembro con un PDF propio y `POST /v1/envelopes/:id/ai/detect-fields`; las heurísticas corren con la IA apagada también. Medido sobre la función, no de punta a punta con un PDF | El rótulo se acota a 200 caracteres | Mismo archivo, visto fallar (4,4 s) |
+| F2-63 | `connectors/providers.ts:392,399,245` | medio | **El regex de correo cuadrático seguía en los conectores de CLM** (quedó fuera de F2-11): un atributo terminado en `email` con un valor hostil de 40 KB eran 3,4 s, en la API o en el worker (donde además se reintenta). El dato viene de la cuenta del tercero | `isEmailShaped`, como en el resto | Mismo archivo, visto fallar (3,8 s) |
+| F2-64 | `crm/providers.ts:876-885` (`findByIdentification`) | medio | **Un número de documento sin letras ni números vinculaba el contrato a un cliente cualquiera del ERP.** «...» o «—» quedaban vacíos al limpiar, se consultaba a Siigo o Alegra con el filtro vacío y se tomaba el primer resultado: el PDF firmado o la nota con el link quedaban en el registro de otro cliente de la misma organización. Demostrado con el proveedor simulado; que el ERP real devuelva la lista completa con el filtro vacío es un supuesto | Sin letras ni números no se consulta | Mismo archivo, visto fallar |
+| F2-65 | `ai/heuristics.ts:443` (`mockMetadata`) | bajo | El regex de montos del proveedor de IA simulado era cuadrático sobre una corrida de dígitos (50.000: 8 s). En producción el simulado no se usa; afecta a dev sin clave | Línea acotada a 2.000 caracteres y cuantificadores con tope | Mismo archivo, visto fallar (4,5 s) |
+| F2-67 | `mcp/index.ts:736-751` | bajo | Si fallaba la auditoría del link de descarga que crea un agente, el link quedaba creado sin registro y sin una línea en el log | El error se registra en el log | Sin test: sólo cambia el log |
+| F2-68 | `webforms.ts:462-465` | bajo | Un `UPDATE` de formularios web con `WHERE id = $1` sin `tenant_id` (no explotable: el id sale de una fila ya filtrada) | Se agrega el filtro | Sin test: no cambia comportamiento |
+
+Cambios de comportamiento observable: un texto de más de 200 caracteres ya no se lee como número en las plantillas
+(se imprime tal cual); una identificación sin letras ni números no vincula nada en el ERP.
+
+#### Encontrado y no corregido
+
+| # | Dónde | Severidad | Qué pasa | Por qué no se tocó |
+|---|---|---|---|---|
+| F2-69 | `agreements/retention.ts:103-106`, `negotiations.ts:574` | bajo (cumplimiento) | **La purga de una negociación deja texto negociado.** Limpia los datos, los mensajes y las propuestas, pero no `clause_overrides` (el texto de cláusulas aceptado de la contraparte) ni las copias de plantilla y cláusulas; y `GET /v1/negotiations/:id` no corta por `data_purged_at`: vuelve a renderizar y devuelve el texto. El PDF subido a la negociación no se borra nunca (excluido a propósito). En workflows, la purga deja `workflow_runs.steps`, con las cabeceras de los pasos HTTP | Qué se borra al purgar es una decisión de retención de datos (y borrar de más no tiene vuelta): decisión D-16 |
+| F2-70 | `negotiations.ts:994-996` | bajo | Una cláusula propuesta por la contraparte puede traer variables (`{{interno.margen}}`) o marcas de firma: si el remitente la acepta, el documento muestra datos que la plantilla no mostraba o suma un rol de firma. El remitente ve el `{{…}}` literal antes de aceptar | Recomendado: rechazar las propuestas con variables no negociables o marcas nuevas. Toca las reglas de la negociación: va con D-16 |
+| F2-71 | `mcp/index.ts:1025-1030` | bajo | `/mcp` lee y parsea hasta 14,7 MB de cuerpo antes de autenticar (el tope general es 2 MB): 135 ms y 78 MB por pedido sin credencial, según la medición del revisor sobre una app mínima con la misma forma; 300 pedidos por minuto por IP | Recomendado: responder 401 en `onRequest` si no hay una credencial válida. No lo hice en esta pasada porque cambia el orden de la autenticación del servidor MCP y merece su prueba con un cliente real |
+
+#### Sospechas sin confirmar (de los revisores; no las verifiqué)
+
+- `crm/providers.ts:297,366,501`, `connectors/providers.ts:99,343`: los pedidos a los terceros siguen redirecciones.
+  El canje de OAuth de Kommo manda el secreto del cliente a cualquier subdominio de `kommo.com` o `amocrm.com` que
+  llegue en `?referer=`; una redirección 307 en uno de esos hosts lo reenviaría a otro origen. Recomendado:
+  `redirect: "error"` en los pedidos de token y de API.
+- `crm/index.ts:1313`, `connectors/index.ts:1135`: un reintento manual mientras el trabajo corre puede subir el PDF dos
+  veces al CRM.
+- `ai/sweep.ts:150-152`, `ai/routes.ts:493-512`: consumo de IA que puede quedar sin contar si falla el registro, y el
+  cupo del firmante para el resumen servido desde caché se mira fuera de la transacción.
+- `crm/index.ts:158`, `connectors/index.ts:170`: un error no clasificado llega al cliente con su mensaje interno, y el
+  mensaje del tercero no se recorta (con TOTVS, hasta 5 MB en la respuesta y en el log).
+- `negotiations.ts:314`: una variable dentro de un `{{#if}}` falso llega con su valor a la contraparte aunque el
+  documento no la muestre.
+- `workflows.ts`: dos pasos de generación con la misma clave de salida dejarían un archivo huérfano.
+- `repository.ts:521-526`: el borrado de un acuerdo, la limpieza del archivo y la auditoría no van en una transacción.
+- `crm/index.ts:317,552,559,571`: consultas de los trabajos en segundo plano por id sin `tenant_id` (internas).
+
+#### Observaciones de producto (no son bugs)
+
+- Los links públicos de contraparte de una negociación y de un workflow no vencen ni se pueden revocar.
+- La confirmación de las acciones del MCP (`confirmToken`) la emite y la consume el mismo agente: frena envíos
+  accidentales, no es una aprobación humana.
+- El `state` de OAuth de CRM y conectores se puede reusar durante 10 minutos.
+- El webhook entrante de conectores no exige firma: el secreto va en la URL.
+- El vínculo con el ERP es por el número de documento declarado: quien declare el de otro cliente lleva el contrato a
+  ese registro.
+
+#### Sin hallazgos
+
+- `app.ts`: cabeceras (CSP sin `unsafe-inline`, `frame-ancestors 'none'`), control de origen para la cookie, límites
+  de pedidos, manejo de errores sin detalle interno. Las siete rutas `/dev/*` que crean o ejecutan algo sólo existen en
+  el entorno local; `/dev/mailbox` pide sesión fuera de local.
+- `webforms.ts`, `public-intake.ts`: token del formulario de un solo uso, topes por formulario y por organización bajo
+  bloqueo, correo sin verificar que no recibe avisos.
+- Acuerdos y MCP: todas las consultas filtran por organización; tokens públicos de 256 bits guardados como hash; los
+  pasos HTTP de workflows pasan por el guard anti-SSRF y descartan `Host`; sin `eval`; las herramientas del MCP corren
+  con la credencial y los permisos del agente; SQL parametrizado e `ILIKE` escapado.
+- CRM, conectores e IA: sin IDOR; `state` de OAuth cifrado y atado a usuario y organización; tokens de terceros
+  cifrados y fuera de los listados; firma del webhook de HubSpot en tiempo constante; respuestas de terceros acotadas;
+  la IA es opcional por organización, su salida se valida y las sugerencias no se aplican solas.
+
 ---
 
 ## 3. Requiere decisión
@@ -636,3 +713,4 @@ Lo que surgió del inventario y no se ejecuta sin que lo decida el usuario.
 | D-13 | **Índices para la pasada de archivos huérfanos (F2-33).** Una migración con índices en `documents(file_id)` y las otras tres columnas, o correr la pasada una vez por hora | Es un cambio de esquema |
 | D-14 | **Detector de cambios después de una firma y lectura de CRL grandes (F2-44, F2-45, F2-47).** Rehacer el recorrido del xref de `revisions.ts` con las reglas de pdf.js y que falle cerrado; un lector de CRL acotado; quitar las anotaciones que sólo se ven al imprimir | Son los tres cambios de más riesgo de falsos positivos sobre PDFs legítimos: conviene hacerlos como un trabajo aparte, con su batería de PDFs reales, y no dentro de una pasada de auditoría |
 | D-15 | **Cupo de la cola por organización y puertos de los webhooks (F2-57, F2-61).** Que una organización no pueda ocupar todos los workers con webhooks lentos: cupo por organización o endpoint al tomar trabajos, o un pool aparte; si los webhooks salen sólo a 443; y si el mensaje «resuelve a una dirección interna» se unifica también en el resto de la API | El cupo necesita una columna nueva en `jobs` (esquema) o cambiar cómo se despliegan los workers; limitar puertos puede romper integraciones de clientes |
+| D-16 | **Qué borra la purga de una negociación y qué puede proponer la contraparte (F2-69, F2-70).** Si al purgar se vacían también las cláusulas aceptadas, las copias de plantilla, el PDF subido y los pasos guardados de un workflow, y si la vista de una negociación purgada da 410; y si una cláusula propuesta por la contraparte puede traer variables o marcas de firma | Es política de retención de datos (borrar de más no tiene vuelta) y reglas de la negociación |

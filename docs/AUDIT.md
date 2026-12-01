@@ -62,6 +62,7 @@ decisión, en [§3](#3-requiere-decisión).
   - [2.13 Fase 5: seguridad](#213-fase-5-seguridad)
   - [2.14 Fase 6: calidad](#214-fase-6-calidad)
   - [2.15 Fase 7: pentest](#215-fase-7-pentest)
+  - [2.16 Después del informe: decisiones que se fueron resolviendo](#216-después-del-informe-decisiones-que-se-fueron-resolviendo)
 - [3. Requiere decisión](#3-requiere-decisión)
 
 ---
@@ -271,7 +272,7 @@ figuraba como no corregido en su bloque y se corrigió después (§2.10).
 |---|---|---|---|---|---|
 | F2-34 | **crítico** | corregido | `inspect.ts:108` (carga con pdf-lib), `revisions.ts:845-858` (`readXrefStream`) | Un PDF de 713 bytes tumbaba el proceso | §2.5 |
 | F2-44 | **alto** | requiere decisión (D-14) | `revisions.ts:1063-1064`, `:1011`, `:962-967`, `:1072-1074` | Tres formas de modificar un PDF después de una firma que el detector da por inocuas | §2.5 |
-| F2-93 | **alto** | requiere decisión (D-18) | `scripts/mantenimiento.sh:103-110,135,141,149,157`, `scripts/mantenimiento/prompt.md` | El mantenimiento automático sube a `origin/main` y despliega sin revisión humana, y el control que lo valida corre código que el propio agente pudo cambiar | §2.9 |
+| F2-93 | **alto** | mitigado (§2.16); el resto, D-18 | `scripts/mantenimiento.sh:103-110,135,141,149,157`, `scripts/mantenimiento/prompt.md` | El mantenimiento automático sube a `origin/main` y despliega sin revisión humana, y el control que lo valida corre código que el propio agente pudo cambiar | §2.9 |
 | F2-1 | **alto** | corregido | `lib/redact.ts:74-79` (`maskEmails`) y `notifications/outbound.ts:74-80` (`scrubPii`) | Bloqueo del proceso sin autenticación | §2.2 |
 | F2-11 | **alto** | corregido | `identity/sso.ts:425,464` (correo que manda el IdP), `identity/scim.ts:659` (alta SCIM), `agreements/workflows.ts:732,1704` | Bloqueo del proceso con un correo armado | §2.3 |
 | F2-23 | **alto** | corregido | `custody.ts:26-35` (`parseP12`, `POST /v1/certificates`) | Un `.p12` de 1,4 KB bloqueaba la API más de una hora | §2.4 |
@@ -1117,6 +1118,14 @@ código del repo. No se mandó nada a `dev.calasign.com` ni a producción, ni a 
 | **Aislamiento entre organizaciones** | La suite del repo que prueba cada id del OpenAPI con una credencial de otra organización (`tenant-isolation-*.test.ts`) pasa en la rama; ningún revisor encontró un IDOR |
 | **Lo que no se hizo** | Pentest de caja negra contra un entorno desplegado (dev queda fuera salvo que lo confirmes; el QA nocturno ya le corre el modo pasivo), pruebas de carga o de agotamiento, y los flujos que dependen de un tercero real (Stripe, Mercado Pago, proveedores de identidad, CRM): esos se revisaron leyendo el código y con simuladores |
 
+### 2.16 Después del informe: decisiones que se fueron resolviendo
+
+Una por vez, a pedido del dueño del producto, cada una con su verificación, su commit y su merge a `main`.
+
+| Fecha | Decisión | Qué se hizo | Verificación | Qué queda |
+|---|---|---|---|---|
+| 1-Dic-2026 | D-18, F2-93 (mantenimiento automático) | `scripts/mantenimiento.sh`: si los commits del agente tocan `scripts/`, `infra/`, un `package.json`, `CLAUDE.md`, `.claude/`, `.github/` o la configuración de gitleaks, no hay push a `main` ni deploy: se sube la rama `mant/<fecha>` y se abre un PR. Con eso el QA y el deploy corren siempre con los scripts de `main`. Además: el agente y el QA corren sin credenciales de AWS en el entorno, y el token de la sesión se quita del entorno al terminar el agente | El control de rutas (`--requiere-revision`) probado con siete casos en un repo de prueba; `qa.sh --e2e` verde corrido con ese mismo entorno sin AWS. **El camino completo (agente, PR, deploy) no se ejecutó**: corre con el timer de las 07:30 | El agente sigue corriendo con el usuario del puesto (puede leer `~/.aws` y las credenciales de git), y un cambio sólo del lockfile, de un test o de código de la app sigue yendo a `main` y a dev sin revisión si el QA pasa. Para cerrarlo: un usuario de sistema aparte y `main` protegida en GitHub. El timer instalado usa el script del checkout principal, así que toma el cambio con el merge |
+
 ---
 
 ## 3. Requiere decisión
@@ -1143,4 +1152,4 @@ las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7 y 
 | D-15 | **Cupo de la cola por organización y puertos de los webhooks (F2-57).** Que una organización no pueda ocupar todos los workers con webhooks lentos: cupo por organización o endpoint al tomar trabajos, o un pool aparte; si los webhooks salen sólo a 443; y si el mensaje «resuelve a una dirección interna» se unifica también en el resto de la API | El cupo necesita una columna nueva en `jobs` (esquema) o cambiar cómo se despliegan los workers; limitar puertos puede romper integraciones de clientes |
 | D-16 | **Qué borra la purga de una negociación y qué puede proponer la contraparte (F2-69).** Si al purgar se vacían también las cláusulas aceptadas, las copias de plantilla, el PDF subido y los pasos guardados de un workflow, y si la vista de una negociación purgada da 410; y si una cláusula propuesta por la contraparte puede traer variables o marcas de firma | Es política de retención de datos (borrar de más no tiene vuelta) y reglas de la negociación |
 | D-17 | **Topes de envío (F2-78, F2-79, F2-80): ya puestos en la segunda pasada (§2.10), con números elegidos por el auditor; falta que los confirmes.** Espera y tope diario para reenviar la copia final y para las invitaciones que reencola una corrección de canales (como ya tiene `/remind`); tope por organización del pase de firma por SMS o WhatsApp, y si se restringen prefijos de país; tope de dominios de correo y de sub-marcas por organización | Son límites nuevos de la API pública (respuestas 429 que hoy no existen) y sus números son de producto |
-| D-18 | **Automatización e infraestructura (F2-93, F2-95, F2-96, F2-99).** El mantenimiento automático que sube a `main` y despliega sin revisión (push a una rama con PR, o abortar si toca `scripts/`, `infra/`, dependencias o `CLAUDE.md`; QA y deploy desde la versión de `main`; sin el token ni `~/.aws` al alcance del agente); `curl` preautorizado en el plugin de Claude Code; el complemento de Office en el mismo origen que la consola; permisos del rol de la instancia sobre los backups y `SECRET_KEY` en el estado de Terraform | Es cómo están armados tu puesto, tu automatización y tu cuenta de AWS: no es código de la aplicación |
+| D-18 | **Automatización e infraestructura (F2-93, F2-95, F2-96, F2-99). F2-93 quedó mitigado (§2.16); falta lo de abajo que no es del script.** El mantenimiento automático que sube a `main` y despliega sin revisión (push a una rama con PR, o abortar si toca `scripts/`, `infra/`, dependencias o `CLAUDE.md`; QA y deploy desde la versión de `main`; sin el token ni `~/.aws` al alcance del agente); `curl` preautorizado en el plugin de Claude Code; el complemento de Office en el mismo origen que la consola; permisos del rol de la instancia sobre los backups y `SECRET_KEY` en el estado de Terraform | Es cómo están armados tu puesto, tu automatización y tu cuenta de AWS: no es código de la aplicación |

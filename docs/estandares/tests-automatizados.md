@@ -227,10 +227,21 @@ claude setup-token                       # token de larga duración; guardarlo e
    `pnpm audit` y osv, ESLint y el trinquete; corrige con su test y su documentación, y commitea. No puede hacer push,
    deploy, `sudo`, `systemctl`, `terraform` ni `aws`, ni tocar el checkout compartido. Lo que necesita una persona
    (excepciones, versiones mayores, contratos de la API, migraciones, infraestructura, cosas pagas) va al informe.
-3. El script, no el agente, corre `qa.sh --e2e` sobre esos commits. Sólo en verde: push a `origin/main` (sin force:
-   si avanzó, rebase o se frena), adelanta el `main` local (`--ff-only`) y despliega en dev (`deploy-dev.sh`).
-4. Informe del día en `var/mantenimiento/<fecha>.md` (la primera línea va en el aviso de escritorio) y log al lado;
+3. Si los commits del agente tocan lo que decide qué se ejecuta y con qué permisos (`scripts/`, `infra/`, cualquier
+   `package.json`, `CLAUDE.md`, `.claude/`, `.github/`, la configuración de gitleaks; la lista es
+   `RUTAS_CON_REVISION` en el script), **no van a `main` ni se despliegan solos**: el script sube la rama
+   `mant/<fecha>` a origin y abre un PR para que lo revise una persona (auditoría F2-93). Así el QA y el deploy del
+   paso siguiente corren siempre con los scripts de `main`.
+4. Si no, el script, no el agente, corre `qa.sh --e2e` sobre esos commits (sin credenciales de AWS en el entorno).
+   Sólo en verde: push a `origin/main` (sin force: si avanzó, rebase o se frena), adelanta el `main` local
+   (`--ff-only`) y despliega en dev (`deploy-dev.sh`).
+5. Informe del día en `var/mantenimiento/<fecha>.md` (la primera línea va en el aviso de escritorio) y log al lado;
    quedan 30 días.
+
+Lo que esto no cubre: el agente corre con el usuario del puesto (puede leer `~/.aws` y las credenciales de git aunque no
+estén en su entorno), y un cambio sólo del lockfile, de un test o del código de la app sigue yendo a `main` y a dev sin
+revisión si el QA pasa. Para cerrarlo del todo hacen falta un usuario de sistema aparte para el agente y `main`
+protegida en GitHub (`docs/AUDIT.md`, D-18).
 
 Variables: `MANT_BUDGET_USD`, `MANT_HORAS`, `MANT_MODELO`, `MANT_DIR`. La señal de que corre es la fecha del último
 informe (`--estado`), igual que en el nocturno.

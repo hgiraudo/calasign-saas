@@ -33,6 +33,9 @@ no preguntes, decidí con las reglas de abajo y dejá por escrito lo que necesit
 - `./scripts/qa.sh` verde antes de cada commit (`--rapido` para docs o scripts; completo si tocaste código;
   `--web` si tocaste la web). El script corre después `qa.sh --e2e` completo antes del push: si queda rojo, no se sube
   nada de hoy.
+- Si tocás `scripts/`, `infra/`, un `package.json`, `CLAUDE.md`, `.claude/`, `.github/` o la configuración de gitleaks,
+  **nada de lo de hoy va a `main` ni se despliega**: el script sube la rama y abre un PR para que lo revise una
+  persona. Decilo en la primera línea del informe.
 - Documentación al día en el mismo commit: la fila `SEG-NN` o la tabla de §5.1 de `seguridad-y-cumplimiento.md`, la
   lección en `tests-automatizados.md` si fue una falla del QA, el estado en `docs/estandares/README.md`.
 - A lo sumo **un** subagente a la vez (la máquina tiene 14 GB y otras sesiones trabajando). `QA_WORKERS=3`.

@@ -4,10 +4,17 @@
 # documenta y commitea en un worktree propio. Después este script, no el agente, corre `qa.sh --e2e` sobre esos
 # commits y, sólo en verde, hace push a origin/main, adelanta el main local (--ff-only) y despliega en dev.
 #
+# Lo que el agente NO puede subir solo (auditoría F2-93): si sus commits tocan lo que decide qué se ejecuta y con qué
+# permisos (RUTAS_CON_REVISION: scripts/, infra/, los package.json, CLAUDE.md, la configuración de Claude y de
+# gitleaks), no hay push a main ni deploy: la rama mant/<fecha> se sube a origin y se abre un PR para que lo mire una
+# persona. Así el QA y el deploy de abajo corren siempre con los scripts de main, no con los que el agente pudo cambiar.
+#
 #   ./scripts/mantenimiento.sh              una corrida ahora (lo mismo que hace el timer, 07:30)
 #   ./scripts/mantenimiento.sh --sin-subir  revisa y commitea en la rama mant/<fecha>, sin push ni deploy
 #   ./scripts/mantenimiento.sh --instalar   crea el worktree e instala el timer de systemd de usuario
 #   ./scripts/mantenimiento.sh --estado     el último informe y el próximo disparo
+#   ./scripts/mantenimiento.sh --requiere-revision <base> <rama> [repo]
+#                                           lista lo que <rama> cambia respecto de <base> y pide revisión (sale con 1)
 #
 # Informe del día en var/mantenimiento/<fecha>.md (lo escribe el agente; el script agrega push y deploy), log en
 # var/mantenimiento/<fecha>.log y aviso de escritorio con la primera línea. Instrucciones del agente:
@@ -45,8 +52,24 @@ estado() {
   systemctl --user list-timers calasign-mantenimiento.timer --no-pager 2>/dev/null
 }
 
+# Rutas que no se suben a main sin revisión humana: lo que corre con las credenciales del puesto (scripts de QA, deploy
+# y este mismo), la infraestructura, las dependencias y sus scripts de instalación (package.json; el lockfile solo sí
+# viaja: sin el package.json no cambia qué se instala fuera de lo ya declarado), y lo que le da instrucciones o
+# permisos al agente en la corrida siguiente.
+RUTAS_CON_REVISION='^(scripts/|infra/|\.claude/|\.github/|CLAUDE\.md$|\.gitleaks\.toml$|\.gitleaksignore$|pnpm-workspace\.yaml$|\.npmrc$|(.*/)?package\.json$)'
+
+# Archivos que <rama> cambia respecto de <base> y que piden revisión. Sale con 1 si hay alguno.
+requiere_revision() {
+  local tocados
+  tocados=$(git -C "${3:-$REPO}" diff --name-only "$1...$2" | grep -E "$RUTAS_CON_REVISION" || true)
+  [ -z "$tocados" ] && return 0
+  printf '%s\n' "$tocados"
+  return 1
+}
+
 SUBIR=1
 case "${1:-}" in
+  --requiere-revision) requiere_revision "${2:?base}" "${3:?rama}" "${4:-}"; exit ;;
   --instalar) instalar; exit ;;
   --estado) estado; exit ;;
   --sin-subir) SUBIR=0 ;;
@@ -61,6 +84,9 @@ HOY=$(date +%F)
 LOG="$ESTADO/$HOY.log"
 INFORME="$ESTADO/$HOY.md"
 RAMA="mant/$HOY"
+
+# Entorno sin credenciales de AWS por defecto, para el agente y para el QA (ver más abajo).
+SIN_AWS=(-u AWS_PROFILE -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true)
 
 avisar() {
   # Sin sesión gráfica notify-send falla: queda el informe.
@@ -100,7 +126,9 @@ trap 'anotar "" "✗ Cortado por timeout o señal a las $(date +%T). Log: $LOG";
     -e "s|{{QA_ULTIMO}}|${QA_ULTIMO//|/-}|g" "$REPO/scripts/mantenimiento/prompt.md")
   [ -s "$TOKEN_FILE" ] && CLAUDE_CODE_OAUTH_TOKEN=$(<"$TOKEN_FILE") && export CLAUDE_CODE_OAUTH_TOKEN
   echo "▶ agente (tope ${MANT_HORAS:-4} h y US\$ ${MANT_BUDGET_USD:-20})"
-  (cd "$WT" && QA_WORKERS=3 timeout -k 1m "${MANT_HORAS:-4}h" claude -p "$PROMPT" \
+  # Sin el perfil de AWS en su entorno (SIN_AWS): no es una frontera (el agente corre con el usuario del puesto y puede
+  # leer ~/.aws), pero un `aws` o un SDK que él o un test lancen no encuentran credenciales por defecto.
+  (cd "$WT" && env "${SIN_AWS[@]}" QA_WORKERS=3 timeout -k 1m "${MANT_HORAS:-4}h" claude -p "$PROMPT" \
     --permission-mode auto \
     --max-budget-usd "${MANT_BUDGET_USD:-20}" \
     ${MANT_MODELO:+--model "$MANT_MODELO"} \
@@ -114,6 +142,8 @@ trap 'anotar "" "✗ Cortado por timeout o señal a las $(date +%T). Log: $LOG";
     anotar "✗ El agente no corrió: la sesión de Claude venció. Correr claude setup-token y guardarlo en $TOKEN_FILE (chmod 600)."
   fi
   [ -s "$INFORME" ] || anotar "✗ El agente no escribió el informe. Ver el log: $LOG"
+  # El token de la sesión del agente no le hace falta a nada de lo que sigue (QA, pnpm, deploy).
+  unset CLAUDE_CODE_OAUTH_TOKEN
 
   # Lo que el agente dejó sin commitear no viaja: se descarta (queda dicho).
   if [ -n "$(git -C "$WT" status --porcelain)" ]; then
@@ -130,9 +160,24 @@ trap 'anotar "" "✗ Cortado por timeout o señal a las $(date +%T). Log: $LOG";
   fi
   if [ $SUBIR -eq 0 ]; then anotar "--sin-subir: los commits quedan en la rama $RAMA."; exit 0; fi
 
-  # 4. Control independiente del agente: QA completo con e2e (deja la marca que usa deploy-dev.sh).
+  # 3b. Lo que pide revisión humana no va a main ni se despliega solo: rama en origin y PR. Con esto, el QA y el deploy
+  # de abajo corren con los scripts de main (el agente no los cambió).
+  if ! SENSIBLES=$(requiere_revision main "$RAMA" "$WT"); then
+    anotar "⚠ Los commits tocan archivos que piden revisión; no se subió a main ni se desplegó:" "$(printf '%s\n' "$SENSIBLES" | head -20 | sed 's/^/  - /')"
+    if git -C "$WT" push -q --force-with-lease origin "$RAMA"; then
+      PR=$(cd "$WT" && gh pr create --base main --head "$RAMA" --title "Mantenimiento $HOY (pide revisión)" \
+        --body "Commits del mantenimiento automático que tocan scripts, infraestructura, dependencias o la configuración del agente: no se suben a main sin que los revise una persona (scripts/mantenimiento.sh, RUTAS_CON_REVISION). Informe del día: var/mantenimiento/$HOY.md en el puesto." 2>&1 | tail -1) || PR="no se pudo abrir el PR ($PR): abrirlo a mano"
+      anotar "  Rama $RAMA en origin. PR: $PR"
+    else
+      anotar "✗ no se pudo subir la rama $RAMA a origin: queda local en $WT."
+    fi
+    exit 0
+  fi
+
+  # 4. Control independiente del agente: QA completo con e2e (deja la marca que usa deploy-dev.sh). Sin credenciales de
+  # AWS: los tests son del agente y el QA no las necesita.
   echo "▶ qa.sh --e2e sobre $(git -C "$WT" rev-parse --short HEAD)"
-  if ! (cd "$WT" && QA_WORKERS=3 E2E_WEBKIT=1 QA_TIMEOUT_VITEST_API=25m timeout -k 1m 90m ./scripts/qa.sh --e2e); then
+  if ! (cd "$WT" && env "${SIN_AWS[@]}" QA_WORKERS=3 E2E_WEBKIT=1 QA_TIMEOUT_VITEST_API=25m timeout -k 1m 90m ./scripts/qa.sh --e2e); then
     anotar "✗ QA --e2e en rojo sobre los commits del agente: no se subió nada. Rama: $RAMA (logs en $WT/var/qa/)."
     exit 1
   fi

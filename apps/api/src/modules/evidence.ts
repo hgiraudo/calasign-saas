@@ -146,9 +146,20 @@ export async function evidenceRoutes(app: FastifyInstance, s: Services) {
         [req.params.id, req.auth!.tenantId],
       );
       if (!del.length) throw notFound("Certificado");
-      await t.query(`UPDATE envelopes SET company_seal_certificate_id = NULL WHERE company_seal_certificate_id = $1 AND status IN ('draft','sent')`, [
-        req.params.id,
-      ]);
+      await t.query(
+        `UPDATE envelopes SET company_seal_certificate_id = NULL WHERE company_seal_certificate_id = $1 AND tenant_id = $2 AND status IN ('draft','sent')`,
+        [req.params.id, req.auth!.tenantId],
+      );
+      // Un sobre ya enviado se va a completar sin el sello de empresa que se había elegido: queda en su evidencia, con
+      // el motivo. Los borradores no llevan evento (todavía no hay nada firmado ni enviado).
+      for (const u of users.filter((x) => x.status === "sent"))
+        await appendEvent(t, {
+          tenantId: req.auth!.tenantId,
+          envelopeId: u.id,
+          type: "envelope.seal_options_updated",
+          actor: req.auth!.actor,
+          data: { companySealCertificateId: null, reason: "certificate_deleted", certificateId: del[0].id, certificateName: del[0].name },
+        });
       return del;
     });
     await auditFromRequest(s.db, req, req.auth!, "certificate.deleted", {

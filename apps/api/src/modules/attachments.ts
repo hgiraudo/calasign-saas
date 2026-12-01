@@ -117,10 +117,23 @@ export async function attachmentRoutes(app: FastifyInstance, s: Services) {
   app.delete<P>("/v1/signing/:token/fields/:fieldId/attachment", rl, async (req) => {
     const { recipient: r0, envelope: e0 } = await resolveToken(s.db, req.params.token);
     let previous: string | null = null;
+    const { ip, userAgent } = clientInfo(req);
     const field = await s.db.tx(async (t) => {
-      const { f } = await guard(t, r0, e0, req.params.fieldId);
+      const { e, r, f } = await guard(t, r0, e0, req.params.fieldId);
       previous = f.attachment_file_id ?? null;
       await t.query(`UPDATE fields SET attachment_file_id = NULL, value = NULL, filled_at = NULL WHERE id = $1`, [f.id]);
+      // La evidencia ya dice que subió un archivo con ese hash: también tiene que decir que lo quitó (el PDF final no
+      // lo trae). Sin adjunto que quitar no hay nada que registrar.
+      if (previous) {
+        const file = await t.one<{ sha256: string }>(`SELECT sha256 FROM files WHERE id = $1 AND tenant_id = $2`, [previous, e.tenant_id]);
+        await appendEvent(t, {
+          tenantId: e.tenant_id,
+          envelopeId: e.id,
+          type: "recipient.attachment_removed",
+          actor: { type: "recipient", id: r.id, label: r.email ? `${r.name} <${r.email}>` : r.name, ip, userAgent },
+          data: { fieldId: f.id, name: f.value ?? null, sha256: file?.sha256 ?? null },
+        });
+      }
       return t.one(`SELECT * FROM fields WHERE id = $1`, [f.id]);
     });
     await discard(previous);

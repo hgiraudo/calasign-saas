@@ -828,3 +828,59 @@ describe("sobres con un nivel que el proveedor no puede hacer (de antes de las r
     ]);
   });
 });
+
+describe("auditoría F2-17 y F2-18: el proveedor no decidió nada", () => {
+  it("F2-17: abandonar o dejar vencer la página del proveedor no consume un intento ni deja identity_failed", async () => {
+    for (const status of ["abandoned", "expired"]) {
+      const { token, recipient, envelope } = await setup({ provider: "veriff", level: "document" });
+      await signing(token, "/identity/start", "POST");
+      const v = await db.one<any>(`SELECT * FROM identity_verifications WHERE recipient_id = $1`, [recipient]);
+      await veriffHook({ id: v.provider_ref, status });
+      expect(await verification(v.id)).toMatchObject({ status: "expired", failure_reason: `provider_${status}` });
+      expect((await recipientRow(recipient)).identity_status).toBe("pending");
+      expect((await signing(token, "/identity")).json().identity.attemptsLeft).toBe(3);
+      const types = (
+        await db.query<any>(`SELECT type, data FROM envelope_events WHERE envelope_id = $1 AND type LIKE 'recipient.identity_%'`, [envelope])
+      ).map((e) => `${e.type}:${e.data.reason ?? ""}`);
+      expect(types).toContain(`recipient.identity_expired:provider_${status}`);
+      expect(types.some((t) => t.startsWith("recipient.identity_failed"))).toBe(false);
+      // Puede volver a empezar.
+      expect((await signing(token, "/identity/start", "POST")).statusCode).toBe(200);
+    }
+    const { mapTruoraProcess } = await import("../src/modules/identity/providers");
+    expect(mapTruoraProcess({ status: "expired" }).noDecision).toBe("expired");
+    expect(mapTruoraProcess({ status: "failure" }).noDecision).toBeUndefined();
+  });
+
+  it("F2-18: la consulta del firmante con el proveedor «en revisión» no corre el plazo de vencimiento", async () => {
+    const { token, recipient, envelope } = await setup({ provider: "veriff" });
+    const ref = `vf_rev_${recipient}`;
+    const id = await pendingVerification(recipient, envelope, "veriff", ref, { createdAgo: "3 hours" });
+    const mocked = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = typeof input === "string" ? input : (input?.url ?? String(input));
+      if (url.includes(`/v1/sessions/${ref}/decision`))
+        return new Response(JSON.stringify({ verification: { id: ref, status: "review" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      return mocked(input, init);
+    }) as typeof fetch;
+    try {
+      // Primera consulta: el resultado «en revisión» es actividad nueva del proveedor y se guarda.
+      expect((await signing(token, "/identity")).statusCode).toBe(200);
+      expect((await verification(id)).result?.status).toBe("review");
+      await db.query(
+        `UPDATE identity_verifications SET updated_at = now() - interval '2 hours', polled_at = now() - interval '1 minute' WHERE id = $1`,
+        [id],
+      );
+      // Las siguientes traen lo mismo: no renuevan updated_at (si no, la verificación no vencía nunca con la pestaña abierta).
+      expect((await signing(token, "/identity")).statusCode).toBe(200);
+      const v = await verification(id);
+      expect(v.status).toBe("pending");
+      expect(Date.now() - new Date(v.updated_at).getTime()).toBeGreaterThan(60 * 60 * 1000);
+    } finally {
+      globalThis.fetch = mocked;
+    }
+  });
+});

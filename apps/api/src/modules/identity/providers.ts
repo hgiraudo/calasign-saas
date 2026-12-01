@@ -155,6 +155,8 @@ const VERIFF_STATUS: Record<string, IdvResult["status"]> = {
   abandoned: "declined",
   review: "review",
 };
+/** Estados con los que el proveedor cierra una sesión sin haber decidido nada (IdvResult.noDecision). */
+const NO_DECISION: Record<string, NonNullable<IdvResult["noDecision"]>> = { expired: "expired", abandoned: "abandoned" };
 
 /** Normaliza un `verification` de Veriff (decision webhook o GET /decision). */
 export function mapVeriffDecision(v: any): IdvResult {
@@ -166,8 +168,10 @@ export function mapVeriffDecision(v: any): IdvResult {
   const risk: string[] = [];
   for (const l of v?.riskLabels ?? []) if (l?.label) risk.push(String(l.label));
   if (v?.status === "resubmission_requested") risk.push("resubmission_requested");
+  const noDecision = NO_DECISION[String(v?.status ?? "")];
   return {
     status,
+    ...(noDecision ? { noDecision } : {}),
     document: { type: d.type ?? null, number: d.number ?? p.idNumber ?? null, country: d.country ?? null, expiresOn: d.validUntil ?? null },
     person: { firstName: first, lastName: last, fullName: [first, last].filter(Boolean).join(" ") || null, birthDate: p.dateOfBirth ?? null },
     faceMatchScore: typeof v?.faceMatch?.similarity === "number" ? v.faceMatch.similarity : null,
@@ -278,6 +282,7 @@ export function mapTruoraProcess(p: any): IdvResult {
   const faceMatched = typeof faceStatus === "string" ? faceStatus === "success" : null;
   return {
     status,
+    ...(p?.status === "expired" ? { noDecision: "expired" as const } : {}),
     document: {
       type: dd.document_type ?? null,
       number: dd.document_number ?? null,

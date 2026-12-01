@@ -89,6 +89,10 @@ destinatario (`unavailableReason`) y lo resuelve reiniciando con otro nivel o pr
   firmante puede volver a empezar. Si la decisión llega después del vencimiento y la verificación sigue siendo la última
   del destinatario (sin verificar, de turno y con el sobre en curso), se registra normalmente (`lateAfterTimeout` en la
   evidencia).
+- **Sesión abandonada o vencida en el proveedor**: los estados `abandoned` y `expired` de Veriff y `expired` de Truora
+  no son una decisión. La verificación queda `expired` (motivo `provider_abandoned` o `provider_expired`, evento
+  `recipient.identity_expired`), no consume un intento y el firmante puede volver a empezar. Un «en revisión» repetido
+  que trae la consulta del firmante no renueva `updated_at`.
 - **Sobre cerrado**: al completarse, rechazarse, anularse o vencer el sobre (cualquier transición; disparador de la
   migración `0109`) se cancelan las verificaciones en curso. Las fotos y el envío exigen el sobre en curso y no vencido
   y el destinatario de turno, con el sobre bloqueado. Las fotos guardadas se borran con la retención del sobre.

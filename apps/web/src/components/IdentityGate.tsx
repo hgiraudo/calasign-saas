@@ -20,6 +20,8 @@ const REASONS = [
   "document_front_back_identical",
   "level_not_met",
   "provider_timeout",
+  "provider_abandoned",
+  "provider_expired",
 ];
 
 export function IdentityGate({

@@ -49,6 +49,8 @@ const es = {
   "idv.reason.level_not_met":
     "La verificación no incluyó todos los controles pedidos (coincidencia de la selfie o prueba de vida). No cuenta como intento: el remitente tiene que revisar la configuración y reiniciarla.",
   "idv.reason.provider_timeout": "No recibimos el resultado de la verificación a tiempo. Podés volver a intentarlo: no cuenta como intento.",
+  "idv.reason.provider_abandoned": "La verificación quedó sin terminar. Podés volver a intentarlo: no cuenta como intento.",
+  "idv.reason.provider_expired": "La verificación venció antes de terminarla. Podés volver a intentarlo: no cuenta como intento.",
   "idv.reason.generic": "La verificación no fue aprobada.",
   "idv.decline": "Rechazar el sobre",
   // Remitente
@@ -198,6 +200,8 @@ const pt: Record<Key, string> = {
   "idv.reason.level_not_met":
     "A verificação não incluiu todos os controles exigidos (correspondência da selfie ou prova de vida). Não conta como tentativa: o remetente precisa revisar a configuração e reiniciá-la.",
   "idv.reason.provider_timeout": "Não recebemos o resultado da verificação a tempo. Você pode tentar de novo: não conta como tentativa.",
+  "idv.reason.provider_abandoned": "A verificação ficou incompleta. Você pode tentar de novo: não conta como tentativa.",
+  "idv.reason.provider_expired": "A verificação expirou antes de ser concluída. Você pode tentar de novo: não conta como tentativa.",
   "idv.reason.generic": "A verificação não foi aprovada.",
   "idv.decline": "Recusar o envelope",
   "idv.edit.label": "Verificação com documento (KYC)",
@@ -343,6 +347,8 @@ const en: Record<Key, string> = {
   "idv.reason.level_not_met":
     "The verification didn't include all the required checks (selfie match or liveness). It doesn't count as an attempt: the sender needs to review the setup and restart it.",
   "idv.reason.provider_timeout": "We didn't get the verification result in time. You can try again: it doesn't count as an attempt.",
+  "idv.reason.provider_abandoned": "The verification was left unfinished. You can try again: it doesn't count as an attempt.",
+  "idv.reason.provider_expired": "The verification expired before it was finished. You can try again: it doesn't count as an attempt.",
   "idv.reason.generic": "The verification was not approved.",
   "idv.decline": "Decline the envelope",
   "idv.edit.label": "ID document check (KYC)",

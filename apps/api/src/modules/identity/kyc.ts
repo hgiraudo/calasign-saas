@@ -376,12 +376,40 @@ async function finalizeVerification(db: Db, verificationId: string, result: IdvR
     const settings = await getIdentitySettings(t, v.tenant_id);
 
     if (result.status === "pending" || result.status === "review") {
-      await t.query(`UPDATE identity_verifications SET status = 'pending', result = $2, updated_at = now() WHERE id = $1`, [
-        v.id,
-        JSON.stringify(storedIdvResult(result)),
-      ]);
+      // El plazo de provider_timeout corre desde la última actividad del proveedor. El mismo «en revisión» que ya estaba
+      // guardado, traído otra vez por la consulta del firmante (cada 5 s), no es actividad: si renovara updated_at, la
+      // verificación no vencía nunca mientras la pestaña siguiera abierta. Los webhooks lo renuevan en su ruta.
+      const same = v.status === "pending" && v.result?.status === result.status;
+      await t.query(
+        `UPDATE identity_verifications SET status = 'pending', result = $2, updated_at = CASE WHEN $3::boolean THEN updated_at ELSE now() END WHERE id = $1`,
+        [v.id, JSON.stringify(storedIdvResult(result)), same],
+      );
       return "pending";
     }
+
+    // El proveedor cerró la sesión sin decidir (el firmante abandonó la página o la dejó vencer): como el vencimiento
+    // interno (expireStaleVerifications), no consume un intento ni queda como falla; el firmante puede volver a empezar.
+    if (result.noDecision && !lateAfterTimeout) {
+      const reason = `provider_${result.noDecision}`;
+      await t.query(
+        `UPDATE identity_verifications SET status = 'expired', failure_reason = $2, completed_at = now(), updated_at = now() WHERE id = $1`,
+        [v.id, reason],
+      );
+      await t.query(
+        `UPDATE recipients SET identity_status = 'pending', identity_failure_reason = $2 WHERE id = $1 AND identity_status = 'in_progress'`,
+        [r.id, reason],
+      );
+      await appendEvent(t, {
+        tenantId: v.tenant_id,
+        envelopeId: v.envelope_id,
+        type: "recipient.identity_expired",
+        actor,
+        data: { verificationId: v.id, provider: v.provider, level: v.level, attempt: v.attempt, reference: providerReference(v, result), reason },
+      });
+      return "expired";
+    }
+    // Vencida por el barrido y recién ahora el proveedor avisa que también la cerró sin decidir: nada que registrar.
+    if (result.noDecision) return v.status as string;
 
     const nameMatch = matchIdentity(
       { name: r.name, documentNumber: r.id_document_number ?? null },

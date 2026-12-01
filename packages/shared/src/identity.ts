@@ -35,6 +35,11 @@ export function requiredCaptures(level: IdvLevel): IdvCaptureKind[] {
 /** Resultado normalizado de cualquier proveedor (nunca incluye imágenes). */
 export interface IdvResult {
   status: "approved" | "declined" | "review" | "pending";
+  /**
+   * El proveedor cerró la sesión sin decidir nada: el firmante abandonó la página (`abandoned`) o la dejó vencer
+   * (`expired`). No es un rechazo: no consume un intento ni queda como verificación fallida.
+   */
+  noDecision?: "expired" | "abandoned";
   document: {
     type: string | null;
     number: string | null;

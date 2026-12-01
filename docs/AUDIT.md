@@ -20,10 +20,10 @@ públicas y del firmante y por búsqueda dirigida en el resto de la consola (§2
 |---|---|---|---|---|
 | crítico | 1 | 1 | 0 | 0 |
 | alto | 15 | 13 | 2 | 0 |
-| medio | 28 | 22 | 6 | 0 |
-| bajo | 55 | 40 | 4 | 11 |
+| medio | 28 | 23 | 5 | 0 |
+| bajo | 55 | 41 | 3 | 11 |
 | informativo | 2 | 0 | 0 | 2 |
-| **total** | **101** | **76** | **12** | **13** |
+| **total** | **101** | **78** | **10** | **13** |
 
 - **Lo más grave ya está corregido.** El crítico era un PDF de 713 bytes que tumbaba el proceso (F2-34). De los 15
   altos, 13 están corregidos: casi todos son entradas chicas (un correo, un número, un CSV, un XML, una plantilla, un
@@ -288,7 +288,7 @@ figuraba como no corregido en su bloque y se corrigió después (§2.10).
 | F2-86 | **alto** | corregido | `packages/shared/src/agreements-engine.ts:510-592` (`renderTemplate`) | Una plantilla de 43 bytes bloqueaba la API 20 s | §2.9 |
 | F2-5 | medio | requiere decisión (D-9) | `infra/evidence.ts:30-40` | El hash de la cadena no cubre `actor_label` | §2.2 |
 | F2-16 | medio | requiere decisión (D-10) | `oauth.ts:554-665` (canje de código y de refresh) contra las revocaciones: `oauth.ts:128-130`, `:864-881`, `:972-992`, `teams.ts:1234-1243`, `auth.ts:294`, `sessions.ts:138`, `member-access.ts:72` | Una revocación no alcanza a los tokens que se están emitiendo en ese instante | §2.3 |
-| F2-17 | medio | requiere decisión (D-11) | `identity/providers.ts:148-157,259` con `identity/kyc.ts:186,404-415` | Abandonar la página del proveedor de identidad consume un intento del firmante | §2.3 |
+| F2-17 | medio | corregido (§2.16) | `identity/providers.ts:148-157,259` con `identity/kyc.ts:186,404-415` | Abandonar la página del proveedor de identidad consume un intento del firmante | §2.3 |
 | F2-26 | medio | corregido (§2.16) | `jobs.ts:137-140,585` contra `envelopes.ts:460` | Un sobre que no se puede sellar queda en `finalizing` para siempre | §2.4 |
 | F2-45 | medio | requiere decisión (D-14) | `pki.ts:219,425` | Las CRL reales de más de ~50 KB no se pueden leer | §2.5 |
 | F2-57 | medio | requiere decisión (D-15) | `infra/queue.ts:225-238`, `worker.ts:30`, `webhooks.ts:38-41` | Una organización con webhooks lentos ocupa todos los workers | §2.6 |
@@ -314,7 +314,7 @@ figuraba como no corregido en su bloque y se corrigió después (§2.10).
 | F2-79 | medio | corregido (2.ª pasada) | `signature-handoff.ts:201-218` | El pase de firma por SMS o WhatsApp no tiene tope por organización | §2.8, §2.10 |
 | F2-87 | medio | corregido | `packages/xades/src/index.ts:326,460,479,510` | El parser de XML escribía en el log el contenido del XML ajeno | §2.9 |
 | F2-91 | medio | corregido | `packages/firmador/src/sources/pkcs11.ts:43-50` | El Firmador cargaba un módulo nativo desde cualquier `node_modules` de las carpetas superiores | §2.9 |
-| F2-18 | bajo | requiere decisión (D-11) | `identity/kyc.ts:379,575,874` | Mientras el proveedor responde «en revisión», la consulta que hace la página del firmante cada 5 s renueva `updated_at`, y la verificación no vence nunca por tiempo mientras la pestaña… | §2.3 |
+| F2-18 | bajo | corregido (§2.16) | `identity/kyc.ts:379,575,874` | Mientras el proveedor responde «en revisión», la consulta que hace la página del firmante cada 5 s renueva `updated_at`, y la verificación no vence nunca por tiempo mientras la pestaña… | §2.3 |
 | F2-27 | bajo | corregido (§2.16) | `evidence.ts:149-151` (`DELETE /v1/certificates/:id`) | Borrar un certificado de la organización le quita el sello de empresa a los sobres ya enviados que lo usaban, sin dejar un evento en la evidencia de esos sobres: se completan sin el… | §2.4 |
 | F2-28 | bajo | corregido (§2.16) | `attachments.ts:117-128` | Quitar un adjunto no deja evento: la línea de tiempo dice que el firmante subió un archivo con hash X, nada dice que lo quitó, y el PDF final no lo trae | §2.4 |
 | F2-33 | bajo | corregido (§2.16) | `retention.ts:213-233` | La pasada de archivos huérfanos corre en cada barrido (cada 30 s) y recorre `files` y `documents` enteras: `documents.file_id`, `template_documents.file_id`, `agreements.file_id` y… | §2.4 |
@@ -1128,13 +1128,14 @@ Una por vez, a pedido del dueño del producto, cada una con su verificación, su
 | 1-Dic-2026 | D-12, F2-26 (sobres trabados en `finalizing`) | `POST /v1/envelopes/:id/void` acepta un sobre en `finalizing` cuando lo último que pasó es `envelope.finalize_failed` y no hay un job de finalización pendiente o corriendo (si no, 409 `finalize_in_progress`). El evento `envelope.voided` lleva `previousStatus: "finalizing"`; a quienes ya firmaron les llega un aviso con otro texto (el documento no se completó y su firma quedó sin efecto). La web muestra «Anular» junto a «Reintentar finalización» | `apps/api/test/auditoria-anular-finalizing.test.ts`, visto fallar (4 casos); QA con `--web` | Los eventos que faltan en la evidencia (F2-27, F2-28) siguen en D-12 |
 | 1-Dic-2026 | D-12, F2-27 y F2-28 (eventos que faltaban en la evidencia) | Quitar un adjunto registra `recipient.attachment_removed` (campo, nombre y hash del archivo quitado). Borrar el certificado de la organización registra, en cada sobre enviado que lo usaba, `envelope.seal_options_updated` con `reason: "certificate_deleted"` y el nombre del certificado; los borradores no llevan evento. De paso, el `UPDATE` que les quita el sello filtra por organización | `apps/api/test/auditoria-eventos-evidencia.test.ts`, visto fallar (2 casos); QA completo | Nada: D-12 queda cerrada |
 | 1-Dic-2026 | D-13, F2-33 (índices para la pasada de archivos huérfanos) | Migración `0129_file_references_idx`: índice por `file_id` en `documents`, `template_documents`, `agreements`, `negotiations` e `identity_captures`, con `CREATE INDEX CONCURRENTLY IF NOT EXISTS` y sin transacción, como pide el estándar para tablas grandes. Es aditiva: el código anterior anda igual con los índices | `apps/api/test/auditoria-indices.test.ts`, visto fallar sin la migración; QA completo | Nada: D-13 queda cerrada. La frecuencia de la pasada no se tocó |
+| 1-Dic-2026 | D-11, F2-17 y F2-18 (verificación de identidad abandonada) | Los estados `abandoned` y `expired` de Veriff y `expired` de Truora ya no son un rechazo: la verificación queda `expired` con motivo `provider_abandoned` o `provider_expired`, se registra `recipient.identity_expired` (no `identity_failed`), no consume un intento y el firmante puede volver a empezar; la web le muestra el motivo en los tres idiomas. La consulta del firmante que trae el mismo «en revisión» ya guardado no renueva `updated_at` | `apps/api/test/identity-kyc-enforcement.test.ts` (2 casos nuevos), vistos fallar; QA completo y de navegador | Nada: D-11 queda cerrada. Los eventos ya escritos no se tocan |
 
 ---
 
 ## 3. Requiere decisión
 
 Lo que no se ejecuta sin que lo decidas. D-1 a D-5 y D-8 eran del método de trabajo y ya las resolviste al aprobar
-las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D-9 a D-11 y D-14 a D-18 (D-12 y D-13 se resolvieron, §2.16).
+las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D-9, D-10 y D-14 a D-18 (D-11, D-12 y D-13 se resolvieron, §2.16).
 
 | # | Tema | Por qué no lo resuelvo solo |
 |---|---|---|
@@ -1148,7 +1149,7 @@ las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D
 | D-8 | **Pentest (Fase 7).** Sólo contra la API efímera local que levanta `qa.sh`. `dev.calasign.com` queda fuera salvo el modo pasivo que ya corre el QA nocturno | Dev es un entorno propio, pero dynamic-form ya usa CalaSign para un cliente (argos-seguros, `ARQUITECTURA.md` §9): antes de atacarlo hay que confirmar contra qué entorno apunta |
 | D-9 | **Qué cubre el hash de la evidencia (F2-5).** Sumar `actor_label` (y el id del sobre) al hash de cada evento, con una versión nueva de la fórmula para los eventos futuros | Cambia el formato de la evidencia legal y el verificador tiene que entender las dos versiones; los eventos existentes no se pueden reescribir |
 | D-10 | **Revocaciones de OAuth contra emisiones simultáneas (F2-16).** Un candado compartido que tomen los canjes y bloqueen las revocaciones, y el PATCH de scopes dentro de una transacción | No se puede probar sobre PGlite: hace falta un test contra un Postgres real, que hoy la suite no tiene. Tocar siete puntos de revocación sin ese test es arriesgado |
-| D-11 | **Abandonar la verificación de identidad consume un intento (F2-17, F2-18).** Tratar `expired` y `abandoned` del proveedor como vencimiento sin intento | Cambia qué eventos quedan en la evidencia y cuándo se bloquea a un firmante: es una regla de producto |
+| D-11 | **Resuelta (§2.16).** Abandonar la verificación de identidad consume un intento (F2-17, F2-18).** Tratar `expired` y `abandoned` del proveedor como vencimiento sin intento | Cambia qué eventos quedan en la evidencia y cuándo se bloquea a un firmante: es una regla de producto |
 | D-12 | **Resuelta (§2.16).** Sobres trabados en `finalizing` y eventos que faltan (F2-26, F2-27, F2-28). Permitir anular un sobre cuya finalización falló sin arreglo posible (y mostrarlo en la web), y registrar en la evidencia que se quitó el sello de empresa o un adjunto | Cambia la máquina de estados del sobre, la API pública y qué eventos tiene la evidencia; anular un sobre que todos firmaron avisa a los firmantes |
 | D-13 | **Resuelta (§2.16).** Índices para la pasada de archivos huérfanos (F2-33).** Una migración con índices en `documents(file_id)` y las otras tres columnas, o correr la pasada una vez por hora | Es un cambio de esquema |
 | D-14 | **Detector de cambios después de una firma y lectura de CRL grandes (F2-44, F2-45).** Rehacer el recorrido del xref de `revisions.ts` con las reglas de pdf.js y que falle cerrado; un lector de CRL acotado (las anotaciones que sólo se ven al imprimir, F2-47, ya se quitaron en la segunda pasada) | Son los tres cambios de más riesgo de falsos positivos sobre PDFs legítimos: conviene hacerlos como un trabajo aparte, con su batería de PDFs reales, y no dentro de una pasada de auditoría |

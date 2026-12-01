@@ -824,8 +824,8 @@ export const ERRORS: Record<string, Err> = {
   not_voidable: {
     status: 409,
     code: "not_voidable",
-    message: "Solo se puede anular un sobre enviado y en curso",
-    summary: "Estado distinto de sent / awaiting_certificates",
+    message: "Solo se puede anular un sobre en curso o uno cuya finalización falló",
+    summary: "Estado distinto de sent / awaiting_certificates / finalizing",
   },
   not_in_progress: { status: 409, code: "not_in_progress", message: "El sobre no está en curso", summary: "El sobre no está en estado sent" },
   identity_not_required: {

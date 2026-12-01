@@ -223,7 +223,7 @@ export const docsEn: Record<DocsKey, string> = {
     "An **envelope** is the unit you send for signature: one or more PDFs, their recipients and each recipient's fields. While it's in `draft` everything can be changed; once sent it can only be [corrected](/developers/guides/reminders#corrections) within certain limits.",
   "concepts.lifecycle.alt.t": "Envelope statuses",
   "concepts.lifecycle.alt.d":
-    "draft moves to sent when sent. From sent it can move to finalizing when everyone has signed, to awaiting_certificates if certificate signatures are pending, or end in declined, expired or voided. finalizing ends in completed. awaiting_certificates goes back to finalizing or can be voided.",
+    "draft moves to sent when sent. From sent it can move to finalizing when everyone has signed, to awaiting_certificates if certificate signatures are pending, or end in declined, expired or voided. finalizing ends in completed; if finalization fails for good, the envelope can be voided. awaiting_certificates goes back to finalizing or can be voided.",
   "concepts.lifecycle.caption": "Final statuses: completed, declined, voided and expired.",
   "concepts.status.draft": "Draft. Documents, recipients, fields and options can be changed. It can be deleted.",
   "concepts.status.sent": "Sent and in progress: recipients in the current routing step have their invitation.",

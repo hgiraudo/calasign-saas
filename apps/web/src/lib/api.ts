@@ -589,7 +589,10 @@ export const CODE_TEXT: Record<string, { "pt-BR": string; en: string }> = {
     "pt-BR": "Não encontrado: pode ter sido excluído ou você não tem acesso.",
     en: "Not found: it may have been deleted or you don't have access.",
   },
-  not_voidable: { "pt-BR": "Só é possível anular um envelope enviado e em andamento.", en: "Only a sent, in-progress envelope can be voided." },
+  not_voidable: {
+    "pt-BR": "Só é possível anular um envelope em andamento ou um cuja finalização falhou.",
+    en: "Only an in-progress envelope, or one whose finalization failed, can be voided.",
+  },
   not_in_progress: { "pt-BR": "O envelope não está em andamento.", en: "The envelope isn't in progress." },
   template_empty: { "pt-BR": "O modelo não tem documentos.", en: "The template has no documents." },
   reminder_daily_limit: {

@@ -457,26 +457,60 @@ export async function envelopeRoutes(app: FastifyInstance, s: Services) {
     const input = VoidEnvelopeInput.parse(req.body);
     await s.db.tx(async (t) => {
       const e = await lockEnvelope(t, a.tenantId, req.params.id);
-      if (e.status !== "sent" && e.status !== "awaiting_certificates")
-        throw conflict("not_voidable", "Solo se puede anular un sobre enviado y en curso");
+      // 'finalizing' sólo si la finalización falló definitivamente: lo último que pasó es envelope.finalize_failed (no
+      // un reintento posterior) y no hay un job de finalización pendiente o corriendo. Sin esto, un sobre que no se
+      // puede sellar quedaba en 'finalizing' para siempre: no vence, no se borra y la retención nunca lo purga.
+      const stuck = e.status === "finalizing";
+      if (e.status !== "sent" && e.status !== "awaiting_certificates" && !stuck)
+        throw conflict("not_voidable", "Solo se puede anular un sobre en curso o uno cuya finalización falló");
+      if (stuck) {
+        const last = await t.one<{ type: string }>(
+          `SELECT type FROM envelope_events WHERE envelope_id = $1 AND tenant_id = $2
+              AND type IN ('envelope.finalizing','envelope.finalize_retried','envelope.finalize_failed') ORDER BY seq DESC LIMIT 1`,
+          [e.id, a.tenantId],
+        );
+        const busy = await t.one(
+          `SELECT 1 FROM jobs WHERE queue = 'finalize' AND status IN ('pending','running') AND payload->>'envelopeId' = $1 LIMIT 1`,
+          [e.id],
+        );
+        if (last?.type !== "envelope.finalize_failed" || busy)
+          throw conflict("finalize_in_progress", "El sobre se está finalizando: sólo se puede anular si la finalización falló");
+      }
       // X-Expected-Updated-At opcional (el MCP lo manda con la versión que el usuario aprobó en la vista previa).
       assertNotStale(req.headers, e.updated_at, STALE_GENERIC_MESSAGE);
       await t.query(
         `UPDATE envelopes SET status = 'voided', voided_at = now(), void_reason = $2, updated_at = ${BUMP_UPDATED_AT}, version = version + 1 WHERE id = $1`,
         [e.id, input.reason],
       );
-      await appendEvent(t, { tenantId: a.tenantId, envelopeId: e.id, type: "envelope.voided", actor: a.actor, data: { reason: input.reason } });
+      await appendEvent(t, {
+        tenantId: a.tenantId,
+        envelopeId: e.id,
+        type: "envelope.voided",
+        actor: a.actor,
+        data: { reason: input.reason, ...(stuck ? { previousStatus: "finalizing" } : {}) },
+      });
       await noteSettledPaymentOnClose(t, e.id, "voided", a.actor);
       // También quienes ya firmaron electrónicamente pero tenían pendiente la firma con certificado.
       // Embebidos, en persona y autorregistrados sin correo validado no reciben el aviso (receivesSignerNotices).
+      // Anulado después de un sellado fallido: ya firmaron todos, y se les avisa que el documento no llegó a
+      // completarse (afterSigning: el texto no dice «ya no hace falta que lo firmes»).
       const notified = (
         await t.query<any>(
-          `SELECT * FROM recipients r WHERE envelope_id = $1 AND (status IN ('sent','viewed')
+          stuck
+            ? `SELECT * FROM recipients r WHERE envelope_id = $1 AND status = 'signed'`
+            : `SELECT * FROM recipients r WHERE envelope_id = $1 AND (status IN ('sent','viewed')
              OR EXISTS (SELECT 1 FROM certificate_signatures c WHERE c.recipient_id = r.id AND c.status = 'pending'))`,
           [e.id],
         )
       ).filter(receivesSignerNotices);
-      for (const r of notified) await enqueue(t, "notify", { kind: "voided", envelopeId: e.id, recipientId: r.id, tenantId: a.tenantId });
+      for (const r of notified)
+        await enqueue(t, "notify", {
+          kind: "voided",
+          envelopeId: e.id,
+          recipientId: r.id,
+          tenantId: a.tenantId,
+          ...(stuck ? { afterSigning: true } : {}),
+        });
     });
     // Firma con certificado a medias: el PDF de trabajo y los preparados ya no se usan (si un borrado falla, la
     // retención lo reintenta al purgar el sobre).

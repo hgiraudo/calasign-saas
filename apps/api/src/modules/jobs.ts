@@ -183,6 +183,8 @@ async function notify(
     userId?: string;
     tokenEnc?: string;
     reason?: string;
+    /** voided: el sobre se anuló después de que todos firmaron (la finalización había fallado). */
+    afterSigning?: boolean;
   },
   jobId?: number,
 ) {
@@ -312,7 +314,13 @@ async function notify(
   const m0 = render(
     p.kind,
     locale,
-    { ...base, recipientName: r.name, message: p.kind === "invite" ? e.message : null, link },
+    {
+      ...base,
+      recipientName: r.name,
+      message: p.kind === "invite" ? e.message : null,
+      link,
+      alreadySigned: p.kind === "voided" && p.afterSigning === true,
+    },
     mailBrand(p.kind, locale),
   );
   const unverifiedNote = `${UNVERIFIED_COMPLETED_TEXT[normLocale(locale)]}\n\n${UNVERIFIED_COPY_NOTE[normLocale(locale)]}`;

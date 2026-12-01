@@ -20,10 +20,10 @@ públicas y del firmante y por búsqueda dirigida en el resto de la consola (§2
 |---|---|---|---|---|
 | crítico | 1 | 1 | 0 | 0 |
 | alto | 15 | 13 | 2 | 0 |
-| medio | 28 | 21 | 7 | 0 |
+| medio | 28 | 22 | 6 | 0 |
 | bajo | 55 | 37 | 7 | 11 |
 | informativo | 2 | 0 | 0 | 2 |
-| **total** | **101** | **72** | **16** | **13** |
+| **total** | **101** | **73** | **15** | **13** |
 
 - **Lo más grave ya está corregido.** El crítico era un PDF de 713 bytes que tumbaba el proceso (F2-34). De los 15
   altos, 13 están corregidos: casi todos son entradas chicas (un correo, un número, un CSV, un XML, una plantilla, un
@@ -289,7 +289,7 @@ figuraba como no corregido en su bloque y se corrigió después (§2.10).
 | F2-5 | medio | requiere decisión (D-9) | `infra/evidence.ts:30-40` | El hash de la cadena no cubre `actor_label` | §2.2 |
 | F2-16 | medio | requiere decisión (D-10) | `oauth.ts:554-665` (canje de código y de refresh) contra las revocaciones: `oauth.ts:128-130`, `:864-881`, `:972-992`, `teams.ts:1234-1243`, `auth.ts:294`, `sessions.ts:138`, `member-access.ts:72` | Una revocación no alcanza a los tokens que se están emitiendo en ese instante | §2.3 |
 | F2-17 | medio | requiere decisión (D-11) | `identity/providers.ts:148-157,259` con `identity/kyc.ts:186,404-415` | Abandonar la página del proveedor de identidad consume un intento del firmante | §2.3 |
-| F2-26 | medio | requiere decisión (D-12) | `jobs.ts:137-140,585` contra `envelopes.ts:460` | Un sobre que no se puede sellar queda en `finalizing` para siempre | §2.4 |
+| F2-26 | medio | corregido (§2.16) | `jobs.ts:137-140,585` contra `envelopes.ts:460` | Un sobre que no se puede sellar queda en `finalizing` para siempre | §2.4 |
 | F2-45 | medio | requiere decisión (D-14) | `pki.ts:219,425` | Las CRL reales de más de ~50 KB no se pueden leer | §2.5 |
 | F2-57 | medio | requiere decisión (D-15) | `infra/queue.ts:225-238`, `worker.ts:30`, `webhooks.ts:38-41` | Una organización con webhooks lentos ocupa todos los workers | §2.6 |
 | F2-95 | medio | requiere decisión (D-18) | `integrations/claude-code/plugin/commands/send.md:3`, `status.md:3` | El plugin de Claude Code trae `curl` preautorizado y lee texto de PDFs y respuestas de la API con asuntos y nombres de terceros: una inyección de instrucciones en ese contenido podría… | §2.9 |
@@ -1125,6 +1125,7 @@ Una por vez, a pedido del dueño del producto, cada una con su verificación, su
 | Fecha | Decisión | Qué se hizo | Verificación | Qué queda |
 |---|---|---|---|---|
 | 1-Dic-2026 | D-18, F2-93 (mantenimiento automático) | `scripts/mantenimiento.sh`: si los commits del agente tocan `scripts/`, `infra/`, un `package.json`, `CLAUDE.md`, `.claude/`, `.github/` o la configuración de gitleaks, no hay push a `main` ni deploy: se sube la rama `mant/<fecha>` y se abre un PR. Con eso el QA y el deploy corren siempre con los scripts de `main`. Además: el agente y el QA corren sin credenciales de AWS en el entorno, y el token de la sesión se quita del entorno al terminar el agente | El control de rutas (`--requiere-revision`) probado con siete casos en un repo de prueba; `qa.sh --e2e` verde corrido con ese mismo entorno sin AWS. **El camino completo (agente, PR, deploy) no se ejecutó**: corre con el timer de las 07:30 | El agente sigue corriendo con el usuario del puesto (puede leer `~/.aws` y las credenciales de git), y un cambio sólo del lockfile, de un test o de código de la app sigue yendo a `main` y a dev sin revisión si el QA pasa. Para cerrarlo: un usuario de sistema aparte y `main` protegida en GitHub. El timer instalado usa el script del checkout principal, así que toma el cambio con el merge |
+| 1-Dic-2026 | D-12, F2-26 (sobres trabados en `finalizing`) | `POST /v1/envelopes/:id/void` acepta un sobre en `finalizing` cuando lo último que pasó es `envelope.finalize_failed` y no hay un job de finalización pendiente o corriendo (si no, 409 `finalize_in_progress`). El evento `envelope.voided` lleva `previousStatus: "finalizing"`; a quienes ya firmaron les llega un aviso con otro texto (el documento no se completó y su firma quedó sin efecto). La web muestra «Anular» junto a «Reintentar finalización» | `apps/api/test/auditoria-anular-finalizing.test.ts`, visto fallar (4 casos); QA con `--web` | Los eventos que faltan en la evidencia (F2-27, F2-28) siguen en D-12 |
 
 ---
 

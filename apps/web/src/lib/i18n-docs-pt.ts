@@ -224,7 +224,7 @@ export const docsPt: Record<DocsKey, string> = {
     "Um **envelope** (*envelope*) é a unidade enviada para assinatura: um ou mais PDFs, seus destinatários e os campos de cada um. Enquanto está em `draft`, tudo pode ser modificado; depois de enviado, só pode ser [corrigido](/developers/guides/reminders#corrections) dentro de certos limites.",
   "concepts.lifecycle.alt.t": "Estados do envelope",
   "concepts.lifecycle.alt.d":
-    "draft passa para sent ao enviar. A partir de sent pode passar para finalizing quando todos assinam, para awaiting_certificates se houver assinaturas com certificado pendentes, ou terminar em declined, expired ou voided. finalizing termina em completed. awaiting_certificates volta para finalizing ou pode ser anulado.",
+    "draft passa para sent ao enviar. A partir de sent pode passar para finalizing quando todos assinam, para awaiting_certificates se houver assinaturas com certificado pendentes, ou terminar em declined, expired ou voided. finalizing termina em completed; se a finalização falhar sem solução, o envelope pode ser anulado. awaiting_certificates volta para finalizing ou pode ser anulado.",
   "concepts.lifecycle.caption": "Estados finais: completed, declined, voided e expired.",
   "concepts.status.draft": "Rascunho. É possível alterar documentos, destinatários, campos e opções. Pode ser excluído.",
   "concepts.status.sent": "Enviado e em andamento: os destinatários do turno atual receberam o convite.",

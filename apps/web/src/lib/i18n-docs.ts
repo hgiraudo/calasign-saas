@@ -231,7 +231,7 @@ export const docsEs = {
     "Un **sobre** (*envelope*) es la unidad que se envía a firmar: uno o más PDF, sus destinatarios y los campos de cada uno. Mientras está en `draft` se puede modificar todo; una vez enviado solo se puede [corregir](/developers/guides/reminders#corrections) dentro de ciertos límites.",
   "concepts.lifecycle.alt.t": "Estados del sobre",
   "concepts.lifecycle.alt.d":
-    "draft pasa a sent al enviar. Desde sent puede pasar a finalizing cuando firman todos, a awaiting_certificates si hay firmas con certificado pendientes, o terminar en declined, expired o voided. finalizing termina en completed. awaiting_certificates vuelve a finalizing o puede anularse.",
+    "draft pasa a sent al enviar. Desde sent puede pasar a finalizing cuando firman todos, a awaiting_certificates si hay firmas con certificado pendientes, o terminar en declined, expired o voided. finalizing termina en completed; si la finalización falla sin arreglo, el sobre se puede anular. awaiting_certificates vuelve a finalizing o puede anularse.",
   "concepts.lifecycle.caption": "Estados finales: completed, declined, voided y expired.",
   "concepts.status.draft": "Borrador. Se pueden cambiar documentos, destinatarios, campos y opciones. Se puede borrar.",
   "concepts.status.sent": "Enviado y en curso: los destinatarios del turno actual tienen su invitación.",

@@ -46,6 +46,8 @@ export interface TemplateVars {
    * viejo, p. ej. `pdf_form_unsupported`): reintentar no lo resuelve. null o ausente: fallo transitorio agotado.
    */
   unsealableCode?: string | null;
+  /** voided: quien recibe el aviso ya había firmado (el sobre se anuló porque el documento final no se pudo sellar). */
+  alreadySigned?: boolean;
 }
 
 type Dict = Record<
@@ -158,7 +160,9 @@ const T: Record<"es" | "pt-BR" | "en", Dict> = {
       subject: (v) => `"${v.subject}" fue anulado`,
       lines: (v) => [
         `Hola ${v.recipientName}:`,
-        `${v.senderName} anuló "${v.subject}". Ya no es necesario que lo firmes.`,
+        v.alreadySigned
+          ? `${v.senderName} anuló "${v.subject}" porque el documento final no se pudo completar. La firma que pusiste quedó sin efecto; si hace falta, te va a llegar un envío nuevo para firmar.`
+          : `${v.senderName} anuló "${v.subject}". Ya no es necesario que lo firmes.`,
         v.reason ? `Motivo: ${v.reason}` : "",
       ],
     },
@@ -325,7 +329,9 @@ const T: Record<"es" | "pt-BR" | "en", Dict> = {
       subject: (v) => `"${v.subject}" foi anulado`,
       lines: (v) => [
         `Olá ${v.recipientName},`,
-        `${v.senderName} anulou "${v.subject}". Não é mais necessário assiná-lo.`,
+        v.alreadySigned
+          ? `${v.senderName} anulou "${v.subject}" porque o documento final não pôde ser concluído. A sua assinatura ficou sem efeito; se for preciso, você receberá um novo envio para assinar.`
+          : `${v.senderName} anulou "${v.subject}". Não é mais necessário assiná-lo.`,
         v.reason ? `Motivo: ${v.reason}` : "",
       ],
     },
@@ -492,7 +498,9 @@ const T: Record<"es" | "pt-BR" | "en", Dict> = {
       subject: (v) => `"${v.subject}" was voided`,
       lines: (v) => [
         `Hi ${v.recipientName},`,
-        `${v.senderName} voided "${v.subject}". You no longer need to sign it.`,
+        v.alreadySigned
+          ? `${v.senderName} voided "${v.subject}" because the final document could not be completed. Your signature no longer has any effect; if needed, you will receive a new request to sign.`
+          : `${v.senderName} voided "${v.subject}". You no longer need to sign it.`,
         v.reason ? `Reason: ${v.reason}` : "",
       ],
     },

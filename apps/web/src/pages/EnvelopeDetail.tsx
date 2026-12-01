@@ -214,6 +214,11 @@ export function EnvelopeDetailPage() {
           <button type="button" className="btn btn-sm" disabled={busy} onClick={retryFinalize}>
             {t("detail.retryFinalize")}
           </button>
+          {canManage && (
+            <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => setVoiding(true)}>
+              {t("detail.void")}
+            </button>
+          )}
         </div>
       )}
       {/* Si falló por el sello de empresa (vencido o borrado), se puede cambiar o quitar antes de reintentar. */}

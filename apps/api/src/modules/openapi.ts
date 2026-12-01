@@ -538,11 +538,11 @@ const OPS: Op[] = [
     tag: "Sobres",
     summary: "Anular un sobre en curso",
     description:
-      "Con X-Expected-Updated-At (opcional), 409 version_changed si el sobre cambió desde que se leyó (p. ej. alguien firmó) en vez de anular algo distinto de lo revisado.",
+      "Sirve para un sobre en sent o awaiting_certificates, y para uno que quedó en finalizing porque la finalización falló (el último evento de finalización es envelope.finalize_failed y no hay un reintento en curso; si no, 409 finalize_in_progress). En ese caso se avisa a quienes ya firmaron que el documento no se completó. Con X-Expected-Updated-At (opcional), 409 version_changed si el sobre cambió desde que se leyó (p. ej. alguien firmó) en vez de anular algo distinto de lo revisado.",
     body: VoidEnvelopeInput,
     response: EnvelopeDetailSchema,
     expectedUpdatedAt: true,
-    errors: ["not_voidable", "version_changed"],
+    errors: ["not_voidable", "finalize_in_progress", "version_changed"],
   },
   {
     method: "post",

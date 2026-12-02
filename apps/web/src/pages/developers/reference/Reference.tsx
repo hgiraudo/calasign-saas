@@ -1,6 +1,6 @@
 // Referencia de la API generada desde /v1/openapi.json (se carga aparte: es la parte más pesada del portal).
 import { useMemo, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router";
 import { useI18n } from "../../../lib/i18n";
 import { useDocsText, type DocsT } from "../../../lib/i18n-docs";
 import { Spinner } from "../../../components/ui";

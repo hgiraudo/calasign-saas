@@ -1,6 +1,6 @@
 // Crear un sobre desde una plantilla: una persona por rol, datos prellenados opcionales.
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import type { Channel, EnvelopeDetail, EnvelopeFromTemplateInput, Locale, TemplateDetail } from "@calasign/shared";
 import { LOCALES, PREFILLABLE_FIELD_TYPES } from "@calasign/shared";
 import { api, errorText, HttpError, uuid } from "../lib/api";

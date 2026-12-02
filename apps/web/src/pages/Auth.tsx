@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import type { MeResponse, TwoFactorChallenge } from "@calasign/shared";
 import { TwoFactorStep } from "../components/TwoFactorStep";
 import { api, errorText, HttpError } from "../lib/api";

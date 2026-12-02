@@ -2,7 +2,7 @@
 // La app de terceros redirige acá; si no hay sesión, RequireAuth manda al login y vuelve con la misma query.
 import { useTitle } from "../lib/white-label";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 import type { AuthorizeInfo, AuthorizeResult } from "@calasign/shared";
 import { api, errorText, HttpError } from "../lib/api";
 import { usePlatformText } from "../lib/i18n-platform";

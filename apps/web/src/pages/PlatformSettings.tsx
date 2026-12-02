@@ -1,7 +1,7 @@
 // Ajustes de plataforma: apps OAuth, avisos a canales (Slack, Teams, Discord…), Zapier/Make, almacenamiento en la nube y dominio propio.
 import { useTitle } from "../lib/white-label";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router";
 import {
   NOTIFICATION_EVENTS,
   NOTIFICATION_KINDS,

@@ -1,7 +1,7 @@
 // Editor de plantilla: datos, documentos, roles y campos (mismo editor que los sobres, en modo roles).
 import { useTitle } from "../lib/white-label";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import type { Document, RecipientRole, TemplateDetail } from "@calasign/shared";
 import { LOCALES } from "@calasign/shared";
 import { HttpError, api, errorText, fieldErrorIndex, isVersionChanged, uuid, type VersionedSave } from "../lib/api";

@@ -1,6 +1,6 @@
 // Rol, permisos y organizaciones de la sesión (GET /v1/me/access).
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import type { AccessResponse, Permission, PlanFeature } from "@calasign/shared";
 import { api, FORBIDDEN_EVENT } from "./api";
 import { useAuth } from "./auth";

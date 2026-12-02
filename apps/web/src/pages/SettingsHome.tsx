@@ -1,5 +1,5 @@
 // Índice de ajustes: muestra solo las secciones que el rol puede usar.
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import type { Permission, PlanFeature } from "@calasign/shared";
 import { useAccess } from "../lib/access";
 import { useI18n } from "../lib/i18n";

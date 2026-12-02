@@ -1,6 +1,6 @@
 // Envío masivo (Fase 4): listado, asistente (plantilla → CSV → revisar y enviar) y detalle con progreso.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type { BulkSend, BulkSendItem, BulkValidationResult, TemplateDetail, TemplateSummary } from "@calasign/shared";
 import { api, errorText, HttpError, uuid } from "../lib/api";
 import { formatDateTime, useI18n } from "../lib/i18n";

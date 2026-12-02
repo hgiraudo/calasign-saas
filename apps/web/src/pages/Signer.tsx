@@ -1,7 +1,7 @@
 // Experiencia del firmante: /s/:token. Sin cuenta, mobile-first.
 import { useFieldLogic } from "../lib/logic";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import type { CompleteSigningInput, Field, SignatureImageInput, SigningSession } from "@calasign/shared";
 import { AUTO_FIELD_TYPES, ATTACHMENT_MAX_BYTES, contrastText, formatSigningDate, parseNumberLoose, signingDateForDisplay } from "@calasign/shared";
 import { api, errorText, fetchResponse, HttpError, problemFields, readBody } from "../lib/api";

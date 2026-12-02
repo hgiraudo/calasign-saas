@@ -1,7 +1,7 @@
 // /developers/* — portal de documentación para integradores (público). Barra lateral, búsqueda, índice de la página y
 // rutas propias por sección (/developers/<sección>), con anclas (#…) que se pueden compartir.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { useI18n } from "../../lib/i18n";
 import { useDocsText, type DocsT } from "../../lib/i18n-docs";
 import { LocaleSwitcher, Logo, Spinner } from "../../components/ui";

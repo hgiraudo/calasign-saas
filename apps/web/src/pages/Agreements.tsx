@@ -1,6 +1,6 @@
 // Repositorio de acuerdos (Fase 6): búsqueda, filtros, vistas guardadas, detalle editable, carga externa y campos propios.
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type { Agreement, AgreementFieldDef, AgreementStatus, AgreementView, Counterparty, ListAgreementsResponse } from "@calasign/shared";
 import { api, errorText } from "../lib/api";
 import { allowNextNavigation, formatDay, useI18n, confirmAction, useUnsavedWarning } from "../lib/i18n";

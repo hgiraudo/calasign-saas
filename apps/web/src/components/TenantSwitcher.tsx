@@ -1,5 +1,5 @@
 // Selector de organización para usuarios que pertenecen a más de una.
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import type { MeResponse } from "@calasign/shared";
 import { api, errorText, HttpError } from "../lib/api";
 import { useAccess } from "../lib/access";

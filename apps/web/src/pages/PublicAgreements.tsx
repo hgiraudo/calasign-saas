@@ -2,7 +2,7 @@
 // y revisar una negociación como contraparte (/n/:token).
 import { useTitle } from "../lib/white-label";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router";
 import type { NegotiationView, PublicWorkflowRun, PublicWorkflowStart } from "@calasign/shared";
 import { api, errorText, HttpError } from "../lib/api";
 import { useAgrText } from "../lib/i18n-agreements";

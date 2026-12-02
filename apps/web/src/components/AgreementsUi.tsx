@@ -1,6 +1,6 @@
 // Piezas compartidas de la sección Acuerdos: pestañas, vista previa de documentos y diff.
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink } from "react-router";
 import type { DiffPart, ResolvedBlock, Run } from "@calasign/shared";
 import { useAgrText } from "../lib/i18n-agreements";
 

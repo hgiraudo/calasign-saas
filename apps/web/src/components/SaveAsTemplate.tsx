@@ -1,6 +1,6 @@
 // Botón "Guardar como plantilla" para un sobre (borrador o enviado).
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import type { TemplateDetail } from "@calasign/shared";
 import { api, errorText } from "../lib/api";
 import { useI18n } from "../lib/i18n";

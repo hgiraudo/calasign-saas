@@ -1,7 +1,7 @@
 // Formularios web públicos (Fase 4): listado, editor y detalle con link, código para embeber y sobres creados.
 import { useTitle } from "../lib/white-label";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type { EnvelopeStatus, TemplateDetail, TemplateSummary, WebForm } from "@calasign/shared";
 import { PREFILLABLE_FIELD_TYPES } from "@calasign/shared";
 import { api, errorText } from "../lib/api";

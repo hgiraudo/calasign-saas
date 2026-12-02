@@ -2,7 +2,7 @@
 // registro → plantilla, envío desde un empleado o contrato (con búsqueda) y actividad.
 import { useTitle } from "../lib/white-label";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router";
 import {
   CONNECTOR_PROVIDER_OBJECTS,
   type ConnectorConnection,

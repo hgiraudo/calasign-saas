@@ -1,7 +1,7 @@
 // Firma con certificado propio: opción del destinatario en el editor, progreso en el detalle del sobre y el paso
 // del firmante (código de vinculación + enlace al Firmador CalaSign).
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import type { CertsignPairing, EnvelopeCertificateProgress, SignatureType, SigningCertificateStep } from "@calasign/shared";
 import { api, errorText } from "../lib/api";
 import { formatDateTime, useI18n } from "../lib/i18n";

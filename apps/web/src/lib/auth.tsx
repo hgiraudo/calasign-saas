@@ -1,6 +1,6 @@
 // Sesión del remitente: GET /v1/me.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { Navigate, useLocation } from "react-router";
 import type { MeResponse } from "@calasign/shared";
 import { api, errorText, HttpError, isConsolePage, setExpectedSession, TENANT_MISMATCH_EVENT, UNAUTHORIZED_EVENT } from "./api";
 import { broadcastSessionChange, onSessionChange } from "./session-sync";

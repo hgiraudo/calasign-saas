@@ -1,7 +1,7 @@
 // Página pública de un formulario web (/f/:slug): la persona deja nombre y correo y entra directo a firmar.
 import { useTitle } from "../lib/white-label";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { contrastText, type PublicWebForm, type SubmitWebFormResponse } from "@calasign/shared";
 import { api, errorText, HttpError } from "../lib/api";
 import { useI18n } from "../lib/i18n";

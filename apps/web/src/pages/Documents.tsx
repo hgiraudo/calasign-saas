@@ -1,6 +1,6 @@
 // Plantillas de documentos y biblioteca de cláusulas (Fase 6): editor con vista previa en vivo y "Generar y enviar".
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import {
   analyzeTemplate,
   renderTemplate,

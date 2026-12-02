@@ -1,6 +1,6 @@
 // i18n mínimo: diccionarios planos es / pt-BR / en.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useBlocker } from "react-router-dom";
+import { useBlocker } from "react-router";
 import type { Locale } from "@calasign/shared";
 import { prodEn, prodEs, prodPt, type ProdKey } from "./i18n-productivity";
 import { brandText, useBrandVersion } from "./white-label";

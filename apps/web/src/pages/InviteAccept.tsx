@@ -1,7 +1,7 @@
 // Aceptar una invitación (pública): cuenta nueva, cuenta existente con contraseña, o sesión ya iniciada.
 import { redirectIfSsoRequired } from "../components/SsoLogin";
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import type { InvitationPreview, MeResponse, TwoFactorChallenge } from "@calasign/shared";
 import { api, errorText, HttpError } from "../lib/api";
 import { usePasswordText } from "../lib/i18n-password";

@@ -2,7 +2,7 @@
 // Router con la traza. Neutra (sin marca ni contexto de sesión/idioma, que podrían ser lo que falló): sirve también en
 // las páginas públicas de firma.
 import { useEffect } from "react";
-import { useRouteError } from "react-router-dom";
+import { useRouteError } from "react-router";
 
 const TEXT = {
   es: { title: "Algo salió mal", body: "Ocurrió un error inesperado al mostrar esta página.", reload: "Recargar" },

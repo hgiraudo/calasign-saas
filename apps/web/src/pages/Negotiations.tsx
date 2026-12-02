@@ -1,7 +1,7 @@
 // Negociación antes de firmar (Fase 6): listado, alta, y panel compartido por el remitente y la contraparte
 // (documento con selección para comentar, propuestas, versiones con diff).
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import type { DocumentTemplateSummary, NegotiationDiff, NegotiationSummary, NegotiationView } from "@calasign/shared";
 import { api, errorText, HttpError } from "../lib/api";
 import { confirmAction, formatDateTime, useI18n } from "../lib/i18n";

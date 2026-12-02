@@ -4,7 +4,7 @@ import { PaymentOptionsPanel } from "../components/BillingExtras";
 import { useBillingText } from "../lib/i18n-billing";
 import { AiFieldDetect, AiReviewPanel } from "../components/AiPanels";
 import { useExpText } from "../lib/i18n-experience";
-import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams } from "react-router";
 import type { Channel, Document, Envelope, EnvelopeDetail, Locale, RecipientRole } from "@calasign/shared";
 import { CHANNELS, ID_DOCUMENT_TYPES, isEmailShaped, LOCALES, PREFILLABLE_FIELD_TYPES } from "@calasign/shared";
 import { HttpError, api, errorText, fieldErrorIndex, isVersionChanged, uuid, type VersionedSave } from "../lib/api";

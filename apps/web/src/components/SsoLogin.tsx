@@ -1,6 +1,6 @@
 // Ingreso con SSO en la pantalla de login: descubrimiento por dominio del correo y errores devueltos por el IdP.
 import { useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation } from "react-router";
 import type { SsoDiscoverResponse } from "@calasign/shared";
 import { api, errorText, HttpError } from "../lib/api";
 import { useIdnText } from "../lib/i18n-identity";

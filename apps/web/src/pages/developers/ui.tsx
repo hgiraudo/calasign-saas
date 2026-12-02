@@ -1,7 +1,7 @@
 // Piezas de UI del portal de desarrolladores: bloques de código con pestañas y copiar, avisos, tablas, títulos con
 // ancla y un mini renderizador de marcado (`código`, **negrita**, [enlace](url), listas) para los textos traducidos.
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { tokenize, type Lang } from "./highlight";
 import { useDocsText } from "../../lib/i18n-docs";
 

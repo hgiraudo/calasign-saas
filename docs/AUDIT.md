@@ -118,7 +118,7 @@ Docker, `psql` ni `knip`.
 | Paquete | Depende de (runtime) |
 |---|---|
 | `@calasign/api` | fastify 5 (+ cookie, helmet, multipart, rate-limit, static), pg, @electric-sql/pglite, zod, zod-to-json-schema, pino, nodemailer, node-forge, qrcode, @aws-sdk/client-kms y client-s3, @anthropic-ai/sdk, @modelcontextprotocol/sdk, @node-saml/node-saml, tsx; internos: pdf, shared, xades |
-| `@calasign/web` | react 18, react-dom, react-router-dom 6, pdfjs-dist 4.10, @fontsource/dancing-script; interno: shared |
+| `@calasign/web` | react 18, react-dom, react-router 7 (era react-router-dom 6 hasta el 2-Dic-2026), pdfjs-dist 4.10, @fontsource/dancing-script; interno: shared |
 | `@calasign/pdf` | pdf-lib, @pdf-lib/fontkit, @signpdf/*, pkijs, asn1js, @peculiar/x509, pdfjs-dist, reflect-metadata; interno: shared |
 | `@calasign/xades` | xml-crypto, @xmldom/xmldom |
 | `@calasign/firmador` | node-forge, pdf-lib; opcional: pkcs11js (nativo) |
@@ -1129,6 +1129,7 @@ Una por vez, a pedido del dueño del producto, cada una con su verificación, su
 | 1-Dic-2026 | D-12, F2-27 y F2-28 (eventos que faltaban en la evidencia) | Quitar un adjunto registra `recipient.attachment_removed` (campo, nombre y hash del archivo quitado). Borrar el certificado de la organización registra, en cada sobre enviado que lo usaba, `envelope.seal_options_updated` con `reason: "certificate_deleted"` y el nombre del certificado; los borradores no llevan evento. De paso, el `UPDATE` que les quita el sello filtra por organización | `apps/api/test/auditoria-eventos-evidencia.test.ts`, visto fallar (2 casos); QA completo | Nada: D-12 queda cerrada |
 | 1-Dic-2026 | D-13, F2-33 (índices para la pasada de archivos huérfanos) | Migración `0129_file_references_idx`: índice por `file_id` en `documents`, `template_documents`, `agreements`, `negotiations` e `identity_captures`, con `CREATE INDEX CONCURRENTLY IF NOT EXISTS` y sin transacción, como pide el estándar para tablas grandes. Es aditiva: el código anterior anda igual con los índices | `apps/api/test/auditoria-indices.test.ts`, visto fallar sin la migración; QA completo | Nada: D-13 queda cerrada. La frecuencia de la pasada no se tocó |
 | 1-Dic-2026 | D-11, F2-17 y F2-18 (verificación de identidad abandonada) | Los estados `abandoned` y `expired` de Veriff y `expired` de Truora ya no son un rechazo: la verificación queda `expired` con motivo `provider_abandoned` o `provider_expired`, se registra `recipient.identity_expired` (no `identity_failed`), no consume un intento y el firmante puede volver a empezar; la web le muestra el motivo en los tres idiomas. La consulta del firmante que trae el mismo «en revisión» ya guardado no renueva `updated_at` | `apps/api/test/identity-kyc-enforcement.test.ts` (2 casos nuevos), vistos fallar; QA completo y de navegador | Nada: D-11 queda cerrada. Los eventos ya escritos no se tocan |
+| 2-Dic-2026 | Dependencias: `GHSA-x8j4-g9rr-8j87` (alta, `react-router` 6, publicada el 1-Dic-2026) | Cortaba `pnpm audit` y, con él, el QA y el deploy. En lugar de aceptarla se migró la web a `react-router` 7.18.5: la dependencia pasa de `react-router-dom` a `react-router` y los 39 archivos importan de ahí (`RouterProvider`, de `react-router/dom`). Sin cambios en las rutas | `pnpm audit --prod --audit-level high` vuelve a pasar; `tsc` de la web, QA completo, `--web` y `--e2e` | Nada |
 
 ---
 

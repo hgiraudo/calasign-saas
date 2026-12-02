@@ -1,6 +1,6 @@
 // Estructura de la consola del remitente.
 import { Suspense, useEffect, useRef, useState } from "react";
-import { Navigate, NavLink, Outlet, useLocation } from "react-router-dom";
+import { Navigate, NavLink, Outlet, useLocation } from "react-router";
 import { useAuth } from "../lib/auth";
 import { confirmDiscardUnsaved, useI18n } from "../lib/i18n";
 import { LocaleSwitcher, Logo, Spinner } from "./ui";

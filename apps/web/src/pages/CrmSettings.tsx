@@ -1,7 +1,7 @@
 // Ajustes → CRM y ERP: conexiones (OAuth o token), mapeos registro → plantilla, envío desde un registro y actividad.
 import { useTitle } from "../lib/white-label";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router";
 import {
   CHANNELS,
   CRM_KIND,

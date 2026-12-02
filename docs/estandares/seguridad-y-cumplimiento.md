@@ -127,7 +127,7 @@ ellas falsificación del MAC de un PKCS#12 y bypass de `basicConstraints` en `ve
 | `zod` < 4.6.6 (`GHSA-mrhx-c7xc-m3w5`) | **Aceptada** en `pnpm.auditConfig.ignoreGhsas`: no hay arreglo en zod 3 y pasar a zod 4 es una migración de todo `@calasign/shared`. Exposición acotada: el cuerpo de un pedido no pasa de 2 MB (`bodyLimit` en `app.ts`). Se saca de la lista al migrar a zod 4 |
 
 Una alta nueva se arregla o se acepta acá con su motivo, y su GHSA va a `ignoreGhsas` en el mismo commit. Las
-moderadas y bajas (`nodemailer`, `fast-uri`, `glob`, `react-router` 6) no cortan el gate.
+moderadas y bajas (`nodemailer`, `fast-uri`, `glob`) no cortan el gate.
 
 **31-Oct-2026: osv-scanner** (en `sast.sh --completo`, informativo) ve 29 sobre todo el lockfile, las mismas de arriba
 más las de herramientas de desarrollo. Las moderadas de producción con arreglo en el mismo major **se suben cuando la
@@ -139,7 +139,8 @@ no tiene `minimumReleaseAge`, que llega con pnpm 10.16):
 | `nodemailer` 10.0.16 (3 moderadas) | 10.1.4 | 18-Oct-2026 | ✅ **Subido el 5-Nov-2026 a 10.1.7** (la última de 10.1, del mismo día; 10.2 y 10.3 traen cambios nuevos y no hacen falta) |
 | `fast-uri` 3.1.8 / 4.2.2 (vía `ajv` y `@fastify/ajv-compiler`) | 3.1.9 / 4.2.3 | 19-Oct-2026 | ✅ **Subido el 4-Nov-2026** en el lockfile (`pnpm update -r --depth Infinity fast-uri`: los rangos ya lo admitían, sin `overrides`) |
 | `vite` 6.4.4 (dev) | 6.4.5 | 21-Oct-2026 | ✅ **Subido el 5-Nov-2026** |
-| `glob`/`minimatch` (vía `@fastify/static`), `react-router` 6 | majors nuevos | — | con la próxima subida de `@fastify/static` / migración a react-router 7 |
+| `glob`/`minimatch` (vía `@fastify/static`) | majors nuevos | — | con la próxima subida de `@fastify/static` |
+| `react-router` 6 | major nuevo; desde el 1-Dic-2026 también una alta (`GHSA-x8j4-g9rr-8j87`, ReDoS al resolver rutas con barra final, sin arreglo en la rama 6) | — | ✅ **Migrado el 2-Dic-2026 a `react-router` 7.18.5** (del 27-Oct-2026; 7.18.6 y 7.18.7 no cumplían los 14 días). `apps/web` depende de `react-router` en lugar de `react-router-dom`; `RouterProvider` sale de `react-router/dom`. No hizo falta excepción en `ignoreGhsas` |
 
 **4-Nov-2026**, tras subir vitest y fast-uri: osv-scanner pasa de 29 a **16** (0 críticas; la única alta es la de
 `zod`, aceptada arriba). **5-Nov-2026**, con nodemailer y vite: **11**.

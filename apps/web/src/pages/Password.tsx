@@ -1,6 +1,6 @@
 // Recuperación de contraseña: pedir el link (/forgot) y elegir la contraseña nueva (/reset/:token).
 import { useState, type FormEvent } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router";
 import { api, errorText, HttpError } from "../lib/api";
 import { currentLocale, formatNumber, formatText, interpolate, useI18n } from "../lib/i18n";
 import { usePasswordText } from "../lib/i18n-password";

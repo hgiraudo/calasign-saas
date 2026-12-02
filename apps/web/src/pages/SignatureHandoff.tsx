@@ -2,7 +2,7 @@
 // (pase de firma, apps/api/src/modules/signature-handoff.ts). No muestra datos del sobre ni del firmante y no firma
 // nada: la firma se adopta y se completa en la otra pantalla.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import type { PublicSignatureHandoff } from "@calasign/shared";
 import { api, errorText, HttpError } from "../lib/api";
 import { useI18n } from "../lib/i18n";

@@ -3,7 +3,7 @@ import pino from "pino";
 import { config } from "./config";
 import { safeLoggerOptions } from "./lib/redact";
 import { createDb } from "./infra/db";
-import { startWorker } from "./infra/queue";
+import { startWorker, WEBHOOK_TENANT_CAP } from "./infra/queue";
 import { servedCells, servesAllCells } from "./infra/cells";
 import { getSealProvider } from "./infra/seal";
 import { createBlobStore } from "./infra/storage";
@@ -28,6 +28,8 @@ const worker = startWorker(db, {
   handlers: createJobHandlers(deps),
   log,
   concurrency: Number(process.env.WORKER_CONCURRENCY ?? 4),
+  // Trabajos "webhook" en curso por organización (0 = sin cupo).
+  webhookTenantCap: Number(process.env.WORKER_WEBHOOK_TENANT_CAP ?? WEBHOOK_TENANT_CAP),
   onTick: (signal) => sweep(deps, signal),
 });
 // Con SERVED_CELLS, solo toma los jobs de esas celdas (y los sin celda) y los barridos solo miran sus organizaciones.

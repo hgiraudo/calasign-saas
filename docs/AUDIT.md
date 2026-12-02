@@ -20,10 +20,10 @@ públicas y del firmante y por búsqueda dirigida en el resto de la consola (§2
 |---|---|---|---|---|
 | crítico | 1 | 1 | 0 | 0 |
 | alto | 15 | 13 | 2 | 0 |
-| medio | 28 | 23 | 5 | 0 |
+| medio | 28 | 24 | 4 | 0 |
 | bajo | 55 | 41 | 3 | 11 |
 | informativo | 2 | 0 | 0 | 2 |
-| **total** | **101** | **78** | **10** | **13** |
+| **total** | **101** | **79** | **9** | **13** |
 
 - **Lo más grave ya está corregido.** El crítico era un PDF de 713 bytes que tumbaba el proceso (F2-34). De los 15
   altos, 13 están corregidos: casi todos son entradas chicas (un correo, un número, un CSV, un XML, una plantilla, un
@@ -135,7 +135,7 @@ Excepciones ya registradas: un override de `body-parser` y un advisory ignorado 
 | Entrada | Archivo | Notas |
 |---|---|---|
 | API HTTP | `apps/api/src/server.ts` → `app.ts` | Puerto 4000. Fuera de producción aplica migraciones al arrancar y corre el worker en el mismo proceso (`WORKER_INLINE`) |
-| Worker | `apps/api/src/worker.ts` | Proceso aparte en producción; `WORKER_CONCURRENCY` (4), `SERVED_CELLS` |
+| Worker | `apps/api/src/worker.ts` | Proceso aparte en producción; `WORKER_CONCURRENCY` (4), `WORKER_WEBHOOK_TENANT_CAP` (2), `SERVED_CELLS` |
 | Migraciones | `apps/api/src/migrate.ts` | `pnpm --filter @calasign/api migrate` |
 | Web | `apps/web/index.html` → `src/` | Vite; en dev y producción la sirve la propia API desde `apps/web/dist` (`spa.ts`) |
 | Firmador | `packages/firmador/src/cli.ts` | CLI y binario SEA para Linux y Windows (`build/build-sea.mjs`) |
@@ -291,7 +291,7 @@ figuraba como no corregido en su bloque y se corrigió después (§2.10).
 | F2-17 | medio | corregido (§2.16) | `identity/providers.ts:148-157,259` con `identity/kyc.ts:186,404-415` | Abandonar la página del proveedor de identidad consume un intento del firmante | §2.3 |
 | F2-26 | medio | corregido (§2.16) | `jobs.ts:137-140,585` contra `envelopes.ts:460` | Un sobre que no se puede sellar queda en `finalizing` para siempre | §2.4 |
 | F2-45 | medio | requiere decisión (D-14) | `pki.ts:219,425` | Las CRL reales de más de ~50 KB no se pueden leer | §2.5 |
-| F2-57 | medio | requiere decisión (D-15) | `infra/queue.ts:225-238`, `worker.ts:30`, `webhooks.ts:38-41` | Una organización con webhooks lentos ocupa todos los workers | §2.6 |
+| F2-57 | medio | corregido (§2.16) | `infra/queue.ts:225-238`, `worker.ts:30`, `webhooks.ts:38-41` | Una organización con webhooks lentos ocupa todos los workers | §2.6 |
 | F2-95 | medio | requiere decisión (D-18) | `integrations/claude-code/plugin/commands/send.md:3`, `status.md:3` | El plugin de Claude Code trae `curl` preautorizado y lee texto de PDFs y respuestas de la API con asuntos y nombres de terceros: una inyección de instrucciones en ese contenido podría… | §2.9 |
 | F2-12 | medio | corregido | `identity/sso.ts:810` (`GET /v1/auth/sso/start`, `login_hint`) | La misma expresión, **sin autenticación**: el tope es el de las cabeceras de Node (16 KB), unos 0,6 s de proceso bloqueado por pedido, con 30 pedidos por minuto por IP | §2.3 |
 | F2-13 | medio | corregido | `teams.ts:1302-1311` (`POST /v1/me/2fa/disable`) y `:1324-1330` (`POST /v1/me/2fa/recovery-codes`) | El código de la 2FA se podía probar sin cupo por cuenta | §2.3 |
@@ -1130,13 +1130,14 @@ Una por vez, a pedido del dueño del producto, cada una con su verificación, su
 | 1-Dic-2026 | D-13, F2-33 (índices para la pasada de archivos huérfanos) | Migración `0129_file_references_idx`: índice por `file_id` en `documents`, `template_documents`, `agreements`, `negotiations` e `identity_captures`, con `CREATE INDEX CONCURRENTLY IF NOT EXISTS` y sin transacción, como pide el estándar para tablas grandes. Es aditiva: el código anterior anda igual con los índices | `apps/api/test/auditoria-indices.test.ts`, visto fallar sin la migración; QA completo | Nada: D-13 queda cerrada. La frecuencia de la pasada no se tocó |
 | 1-Dic-2026 | D-11, F2-17 y F2-18 (verificación de identidad abandonada) | Los estados `abandoned` y `expired` de Veriff y `expired` de Truora ya no son un rechazo: la verificación queda `expired` con motivo `provider_abandoned` o `provider_expired`, se registra `recipient.identity_expired` (no `identity_failed`), no consume un intento y el firmante puede volver a empezar; la web le muestra el motivo en los tres idiomas. La consulta del firmante que trae el mismo «en revisión» ya guardado no renueva `updated_at` | `apps/api/test/identity-kyc-enforcement.test.ts` (2 casos nuevos), vistos fallar; QA completo y de navegador | Nada: D-11 queda cerrada. Los eventos ya escritos no se tocan |
 | 2-Dic-2026 | Dependencias: `GHSA-x8j4-g9rr-8j87` (alta, `react-router` 6, publicada el 1-Dic-2026) | Cortaba `pnpm audit` y, con él, el QA y el deploy. En lugar de aceptarla se migró la web a `react-router` 7.18.5: la dependencia pasa de `react-router-dom` a `react-router` y los 39 archivos importan de ahí (`RouterProvider`, de `react-router/dom`). Sin cambios en las rutas | `pnpm audit --prod --audit-level high` vuelve a pasar; `tsc` de la web, QA completo, `--web` y `--e2e` | Nada |
+| 2-Dic-2026 | D-15, F2-57 (una organización con webhooks lentos ocupaba todos los workers) | Cupo de trabajos de la cola `webhook` en curso por organización al tomar trabajos (`infra/queue.ts`): por defecto 2, `WORKER_WEBHOOK_TENANT_CAP` lo cambia y 0 lo apaga. Sin cambio de esquema: las entregas llevan `tenantId` en el payload y la toma cuenta las que están en curso. El filtro va también en la búsqueda de candidatos, para que un atraso grande de una organización no deje la toma vacía para las demás | `apps/api/test/auditoria-cupo-webhooks.test.ts`, visto fallar sin el cambio; `queue.test.ts` y los tests de webhooks y celdas; QA completo | Es un tope blando (dos workers que toman a la vez pueden pasarse un instante) y las entregas encoladas antes del deploy no cuentan. Con un atraso de decenas de miles de entregas la toma lee el payload de cada candidato descartado: si se mide lenta, el paso siguiente es una columna `tenant_id` en `jobs`. Limitar los puertos de los webhooks sigue abierto en D-15 |
 
 ---
 
 ## 3. Requiere decisión
 
 Lo que no se ejecuta sin que lo decidas. D-1 a D-5 y D-8 eran del método de trabajo y ya las resolviste al aprobar
-las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D-9, D-10 y D-14 a D-18 (D-11, D-12 y D-13 se resolvieron, §2.16).
+las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D-9, D-10 y D-14 a D-18 (D-11, D-12 y D-13 se resolvieron, y de D-15 el cupo de la cola; §2.16).
 
 | # | Tema | Por qué no lo resuelvo solo |
 |---|---|---|
@@ -1154,7 +1155,7 @@ las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D
 | D-12 | **Resuelta (§2.16).** Sobres trabados en `finalizing` y eventos que faltan (F2-26, F2-27, F2-28). Permitir anular un sobre cuya finalización falló sin arreglo posible (y mostrarlo en la web), y registrar en la evidencia que se quitó el sello de empresa o un adjunto | Cambia la máquina de estados del sobre, la API pública y qué eventos tiene la evidencia; anular un sobre que todos firmaron avisa a los firmantes |
 | D-13 | **Resuelta (§2.16).** Índices para la pasada de archivos huérfanos (F2-33).** Una migración con índices en `documents(file_id)` y las otras tres columnas, o correr la pasada una vez por hora | Es un cambio de esquema |
 | D-14 | **Detector de cambios después de una firma y lectura de CRL grandes (F2-44, F2-45).** Rehacer el recorrido del xref de `revisions.ts` con las reglas de pdf.js y que falle cerrado; un lector de CRL acotado (las anotaciones que sólo se ven al imprimir, F2-47, ya se quitaron en la segunda pasada) | Son los tres cambios de más riesgo de falsos positivos sobre PDFs legítimos: conviene hacerlos como un trabajo aparte, con su batería de PDFs reales, y no dentro de una pasada de auditoría |
-| D-15 | **Cupo de la cola por organización y puertos de los webhooks (F2-57).** Que una organización no pueda ocupar todos los workers con webhooks lentos: cupo por organización o endpoint al tomar trabajos, o un pool aparte; si los webhooks salen sólo a 443; y si el mensaje «resuelve a una dirección interna» se unifica también en el resto de la API | El cupo necesita una columna nueva en `jobs` (esquema) o cambiar cómo se despliegan los workers; limitar puertos puede romper integraciones de clientes |
+| D-15 | **El cupo quedó resuelto (§2.16); siguen abiertos los puertos y el mensaje.** Cupo de la cola por organización y puertos de los webhooks (F2-57).** Que una organización no pueda ocupar todos los workers con webhooks lentos: cupo por organización o endpoint al tomar trabajos, o un pool aparte; si los webhooks salen sólo a 443; y si el mensaje «resuelve a una dirección interna» se unifica también en el resto de la API | El cupo necesita una columna nueva en `jobs` (esquema) o cambiar cómo se despliegan los workers; limitar puertos puede romper integraciones de clientes |
 | D-16 | **Qué borra la purga de una negociación y qué puede proponer la contraparte (F2-69).** Si al purgar se vacían también las cláusulas aceptadas, las copias de plantilla, el PDF subido y los pasos guardados de un workflow, y si la vista de una negociación purgada da 410; y si una cláusula propuesta por la contraparte puede traer variables o marcas de firma | Es política de retención de datos (borrar de más no tiene vuelta) y reglas de la negociación |
 | D-17 | **Topes de envío (F2-78, F2-79, F2-80): ya puestos en la segunda pasada (§2.10), con números elegidos por el auditor; falta que los confirmes.** Espera y tope diario para reenviar la copia final y para las invitaciones que reencola una corrección de canales (como ya tiene `/remind`); tope por organización del pase de firma por SMS o WhatsApp, y si se restringen prefijos de país; tope de dominios de correo y de sub-marcas por organización | Son límites nuevos de la API pública (respuestas 429 que hoy no existen) y sus números son de producto |
 | D-18 | **Automatización e infraestructura (F2-93, F2-95, F2-96, F2-99). F2-93 quedó mitigado (§2.16); falta lo de abajo que no es del script.** El mantenimiento automático que sube a `main` y despliega sin revisión (push a una rama con PR, o abortar si toca `scripts/`, `infra/`, dependencias o `CLAUDE.md`; QA y deploy desde la versión de `main`; sin el token ni `~/.aws` al alcance del agente); `curl` preautorizado en el plugin de Claude Code; el complemento de Office en el mismo origen que la consola; permisos del rol de la instancia sobre los backups y `SECRET_KEY` en el estado de Terraform | Es cómo están armados tu puesto, tu automatización y tu cuenta de AWS: no es código de la aplicación |

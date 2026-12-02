@@ -160,7 +160,17 @@ export interface WorkerOptions {
    * (un solo despliegue: no se filtra).
    */
   cells?: string[] | null;
+  /**
+   * Cupo de trabajos de la cola "webhook" en curso por organización (por defecto 2; 0 = sin cupo). Una organización
+   * con receptores lentos no ocupa todos los lugares: sus entregas de más esperan y la toma sigue con lo de las demás.
+   * Es un tope blando: dos workers que toman a la vez pueden pasarse por un instante. Vale para los trabajos que
+   * llevan `tenantId` en el payload (las entregas encoladas antes de este cambio no lo traen y no cuentan).
+   */
+  webhookTenantCap?: number;
 }
+
+/** Cupo por defecto de trabajos "webhook" en curso por organización (WorkerOptions.webhookTenantCap). */
+export const WEBHOOK_TENANT_CAP = 2;
 
 /**
  * Todos los niveles de jobPriority por encima del masivo (incluido el 0: webhooks, plataforma, acuerdos): el claim los
@@ -178,25 +188,32 @@ export const URGENT_PRIORITIES: number[] = [...new Set(Object.values(PRIORITY))]
  * en jobs_cell_pending_run_at_idx / jobs_cell_claim_idx (0119-0120). Antes un filtro "cell = ANY($5)" sobre el recorrido
  * general pasaba por todos los pendientes de las otras celdas antes de llegar a uno propio.
  */
-const CANDIDATES_ALL = `
-    (SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.run_at <= now() ORDER BY c.run_at, c.id LIMIT $3)
+/**
+ * Filtro del cupo de webhooks por organización: deja afuera los trabajos "webhook" de una organización que ya tiene
+ * `cap` en curso (CTE `wh_running` del claim). Va también en cada búsqueda de candidatos: si sólo se filtrara al
+ * final, un atraso grande de una organización llenaría los candidatos y la toma volvería vacía para todos.
+ */
+const underCap = (alias: string, cap: number) =>
+  `NOT (${alias}.queue = 'webhook' AND COALESCE(${alias}.payload->>'tenantId', '') IN (SELECT w.tid FROM wh_running w WHERE w.n >= ${cap}))`;
+const candidatesAll = (cap: number) => `
+    (SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.run_at <= now() AND ${underCap("c", cap)} ORDER BY c.run_at, c.id LIMIT $3)
     UNION
     (SELECT h.id FROM unnest($4::smallint[]) AS p(pr), LATERAL (
-       SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.priority = p.pr AND c.run_at <= now()
+       SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.priority = p.pr AND c.run_at <= now() AND ${underCap("c", cap)}
         ORDER BY c.run_at, c.id LIMIT $1) h)`;
-const CANDIDATES_CELLS = `
+const candidatesCells = (cap: number) => `
     (SELECT h.id FROM unnest($5::text[]) AS cc(cell), LATERAL (
-       SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.cell = cc.cell AND c.run_at <= now()
+       SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.cell = cc.cell AND c.run_at <= now() AND ${underCap("c", cap)}
         ORDER BY c.run_at, c.id LIMIT $3) h)
     UNION
-    (SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.cell IS NULL AND c.run_at <= now() ORDER BY c.run_at, c.id LIMIT $3)
+    (SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.cell IS NULL AND c.run_at <= now() AND ${underCap("c", cap)} ORDER BY c.run_at, c.id LIMIT $3)
     UNION
     (SELECT h.id FROM unnest($4::smallint[]) AS p(pr), unnest($5::text[]) AS cc(cell), LATERAL (
-       SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.cell = cc.cell AND c.priority = p.pr AND c.run_at <= now()
+       SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.cell = cc.cell AND c.priority = p.pr AND c.run_at <= now() AND ${underCap("c", cap)}
         ORDER BY c.run_at, c.id LIMIT $1) h)
     UNION
     (SELECT h.id FROM unnest($4::smallint[]) AS p(pr), LATERAL (
-       SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.cell IS NULL AND c.priority = p.pr AND c.run_at <= now()
+       SELECT c.id FROM jobs c WHERE c.status = 'pending' AND c.cell IS NULL AND c.priority = p.pr AND c.run_at <= now() AND ${underCap("c", cap)}
         ORDER BY c.run_at, c.id LIMIT $1) h)`;
 
 /** Cada cuánto el worker registra su latido en worker_heartbeats. */
@@ -207,6 +224,9 @@ export function startWorker(db: Db, opts: WorkerOptions) {
   const concurrency = opts.concurrency ?? 4;
   const pollMs = opts.pollMs ?? 1000;
   const claimCandidates = Math.max(1, opts.claimCandidates ?? 100);
+  // Entero validado (va interpolado en el SQL del claim); sin cupo: un tope que no se alcanza.
+  const capOpt = opts.webhookTenantCap ?? WEBHOOK_TENANT_CAP;
+  const webhookCap = Number.isInteger(capOpt) && capOpt > 0 ? capOpt : 2147483647;
   // Residencia de datos: un worker que no atiende todas las celdas solo toma los jobs de las suyas (y los sin celda).
   const claimCells: string[] | null = opts.cells !== undefined ? opts.cells : servesAllCells() ? null : [...servedCells()];
   // handlerDone: el handler ya terminó bien (puede estar reintentando registrar 'done'): al apagar no se devuelve a la cola.
@@ -222,15 +242,30 @@ export function startWorker(db: Db, opts: WorkerOptions) {
   // run_at <= now(), sin tocar futuros). Así un restablecimiento de contraseña no espera a que se vacíe un masivo de
   // miles de jobs más viejos. Entre los candidatos se ordena por prioridad y se bloquea con SKIP LOCKED (el bloqueo
   // vuelve a evaluar status/run_at: un candidato que otro worker tomó entretanto se salta).
+  //
+  // Cupo de webhooks por organización (F2-57): `wh_running` cuenta los trabajos "webhook" en curso por organización
+  // (los 'running' son pocos: jobs_running_locked_idx); los de una organización que ya llegó al cupo no son candidatos.
+  // Y como una sola toma puede llevarse varios de la misma organización, de los bloqueados sólo se toman los que
+  // entran en lo que le queda de cupo (`pos`); el resto sigue 'pending' para la próxima vuelta.
   async function claim(limit: number): Promise<JobRow[]> {
     return db.tx((t) =>
       t.query<JobRow>(
-        `UPDATE jobs SET status = 'running', locked_at = now(), locked_by = $2, attempts = attempts + 1
-         WHERE id IN (
-           SELECT j.id FROM jobs j
-            WHERE j.id IN (${claimCells ? CANDIDATES_CELLS : CANDIDATES_ALL})
-              AND j.status = 'pending' AND j.run_at <= now()
-            ORDER BY j.priority DESC, j.run_at, j.id LIMIT $1 FOR UPDATE SKIP LOCKED)
+        `WITH wh_running AS (
+           SELECT r.payload->>'tenantId' AS tid, count(*) AS n FROM jobs r
+            WHERE r.status = 'running' AND r.queue = 'webhook' AND r.payload->>'tenantId' IS NOT NULL GROUP BY 1),
+         picked AS (
+           SELECT j.id, j.queue, j.payload->>'tenantId' AS tid, j.priority, j.run_at FROM jobs j
+            WHERE j.id IN (${claimCells ? candidatesCells(webhookCap) : candidatesAll(webhookCap)})
+              AND j.status = 'pending' AND j.run_at <= now() AND ${underCap("j", webhookCap)}
+            ORDER BY j.priority DESC, j.run_at, j.id LIMIT $1 FOR UPDATE OF j SKIP LOCKED),
+         ranked AS (
+           SELECT p.id, CASE WHEN p.queue = 'webhook' AND p.tid IS NOT NULL
+                    THEN row_number() OVER (PARTITION BY p.queue, p.tid ORDER BY p.priority DESC, p.run_at, p.id)
+                         + COALESCE((SELECT w.n FROM wh_running w WHERE w.tid = p.tid), 0)
+                    ELSE 0 END AS pos
+             FROM picked p)
+         UPDATE jobs SET status = 'running', locked_at = now(), locked_by = $2, attempts = attempts + 1
+         WHERE id IN (SELECT k.id FROM ranked k WHERE k.pos <= ${webhookCap})
          RETURNING id, queue, payload, attempts, max_attempts, (created_at > now() - interval '7 days') AS postponable`,
         claimCells ? [limit, workerId, claimCandidates, URGENT_PRIORITIES, claimCells] : [limit, workerId, claimCandidates, URGENT_PRIORITIES],
       ),

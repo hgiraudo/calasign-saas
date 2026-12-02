@@ -385,7 +385,8 @@ interface Deps {
 type WebhookJob =
   // seq: el del evento de evidencia (los jobs encolados antes de la migración 0087 no lo traen).
   | { kind: "fanout"; tenantId: string; envelopeId: string; seq?: number | null; type: string; recipientId?: string | null; reason?: string | null }
-  | { kind: "deliver"; deliveryId: string; manual?: boolean }
+  // tenantId: sólo para el cupo de webhooks en curso por organización al tomar trabajos (infra/queue); el handler no lo usa.
+  | { kind: "deliver"; deliveryId: string; manual?: boolean; tenantId?: string }
   | { kind: "deactivated_notice"; tenantId: string; endpointId: string; reason: Exclude<DeactivationReason, "credential_revoked"> };
 
 export async function handleWebhookJob(d: Deps, p: WebhookJob, job?: Omit<JobContext, "maxAttempts"> & { maxAttempts?: number }) {
@@ -739,7 +740,12 @@ async function fanout(d: Deps, p: Extract<WebhookJob, { kind: "fanout" }>) {
         [id, p.tenantId, ep.id, eventId, p.type, p.envelopeId, JSON.stringify(payload)],
       );
       if (!ins.length) continue; // ya registrada por una ejecución anterior
-      await enqueue(t, "webhook", { kind: "deliver", deliveryId: id }, { maxAttempts: MAX_ATTEMPTS, dedupeKey: `whdel:${id}`, tenantId: p.tenantId });
+      await enqueue(
+        t,
+        "webhook",
+        { kind: "deliver", deliveryId: id, tenantId: p.tenantId },
+        { maxAttempts: MAX_ATTEMPTS, dedupeKey: `whdel:${id}`, tenantId: p.tenantId },
+      );
     }
   });
 }
@@ -1039,7 +1045,12 @@ export async function webhookRoutes(app: FastifyInstance, s: Services) {
       );
       if (live) throw conflict("delivery_pending", "La entrega ya se está reintentando");
       await t.query(`UPDATE webhook_deliveries SET status = 'pending', next_retry_at = NULL WHERE id = $1`, [row.id]);
-      await enqueue(t, "webhook", { kind: "deliver", deliveryId: row.id, manual: true }, { maxAttempts: 1, tenantId: a.tenantId });
+      await enqueue(
+        t,
+        "webhook",
+        { kind: "deliver", deliveryId: row.id, manual: true, tenantId: a.tenantId },
+        { maxAttempts: 1, tenantId: a.tenantId },
+      );
     });
     reply.code(202);
     return toDelivery({ ...row, status: "pending", next_retry_at: null });

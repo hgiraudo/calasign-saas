@@ -279,13 +279,15 @@ async function fullView(db: Db, n: any, me?: any): Promise<NegotiationView> {
     db.query<any>(`SELECT * FROM negotiation_proposals WHERE negotiation_id = $1 ORDER BY created_at`, [n.id]),
     db.one<any>(`SELECT text_snapshot FROM negotiation_versions WHERE negotiation_id = $1 AND version = $2`, [n.id, n.current_version]),
   ]);
-  const rendered = renderNegotiation(n);
+  // Datos borrados por la retención: no se vuelve a renderizar la plantilla (saldría el contrato con las variables
+  // vacías); la vista queda con los metadatos, sin texto.
+  const rendered = n.data_purged_at ? { blocks: [], text: "" } : renderNegotiation(n);
   const clauses = clausesFor(n);
   const usedClauses = n.source === "pdf" ? [] : analyzeTemplate(n.template_source, clauses).clauses;
   const view: NegotiationView = {
     negotiation: await summary(db, n),
     blocks: rendered.blocks,
-    text: n.source === "pdf" ? (cur?.text_snapshot ?? "") : rendered.text,
+    text: n.source === "pdf" && !n.data_purged_at ? (cur?.text_snapshot ?? "") : rendered.text,
     versions: versions.map((v) => ({ version: v.version, author: author(v), summary: v.summary, createdAt: iso(v.created_at)! })),
     comments: comments.map((c) => ({
       id: c.id,
@@ -312,7 +314,9 @@ async function fullView(db: Db, n: any, me?: any): Promise<NegotiationView> {
       decidedAt: iso(p.decided_at),
     })),
     variables: negotiableVariables(n).map((path) => ({ path, value: valueText(getPath(n.data, path)) })),
-    clauses: usedClauses.filter((slug) => clauses[slug] != null).map((slug) => ({ slug, title: slug, text: clauses[slug] })),
+    clauses: (n.data_purged_at ? [] : usedClauses)
+      .filter((slug) => clauses[slug] != null)
+      .map((slug) => ({ slug, title: slug, text: clauses[slug] })),
     ...(me ? { me: toParticipant(me) } : {}),
   };
   // Vista de una contraparte (link público): de los demás participantes solo nombre y rol; ni su correo ni cuándo

@@ -4,6 +4,7 @@
 // ids de los sobres y de los acuerdos (el sobre y su evidencia tienen su propia política de retención).
 import type { Deps } from "./common";
 import { deleteFilesIfUnused } from "../file-cleanup";
+import { redactStepSecrets } from "./workflows";
 
 /**
  * Plazo por defecto (días desde que terminó) si la organización no configuró una retención (tenants.retention_days,
@@ -37,7 +38,7 @@ export async function purgeWorkflowRunData(d: Deps, opts: { limit?: number; defa
       const fileIds = await d.db.tx(async (t) => {
         // Con el run bloqueado y revalidado (un reintento o una cancelación pudo cambiarlo mientras tanto).
         const run = await t.one<any>(
-          `SELECT r.context FROM workflow_runs r JOIN tenants t ON t.id = r.tenant_id
+          `SELECT r.context, r.steps FROM workflow_runs r JOIN tenants t ON t.id = r.tenant_id
             WHERE r.id = $1 AND r.status IN ${RUN_TERMINAL} AND r.data_purged_at IS NULL AND ${DUE("r", "$2")} FOR UPDATE OF r`,
           [id, days],
         );
@@ -57,6 +58,12 @@ export async function purgeWorkflowRunData(d: Deps, opts: { limit?: number; defa
            WHERE id = $1`,
           [id],
         );
+        // La copia de los pasos del run guarda las credenciales de los pasos HTTP (encabezados, URL con secreto,
+        // cuerpo). Un run purgado no se reintenta (run_purged), así que ya no hacen falta: quedan enmascaradas, igual
+        // que las ve quien no administra workflows. El workflow conserva las suyas.
+        if (Array.isArray(run.steps)) {
+          await t.query(`UPDATE workflow_runs SET steps = $2 WHERE id = $1`, [id, JSON.stringify(redactStepSecrets(run.steps, false))]);
+        }
         // Salidas: solo los ids y la decisión; errores sin el detalle (cuerpo de la respuesta, correos, valores).
         await t.query(
           `UPDATE workflow_run_steps SET
@@ -99,9 +106,17 @@ export async function purgeNegotiationData(d: Deps, opts: { limit?: number; defa
         );
         if (!n) return false;
         // Quedan título, estado, participantes, versiones (número, autor, resumen, fecha) y el sobre. Se borran los
-        // datos de la plantilla, los textos de cada versión, los valores propuestos de variables y los comentarios.
-        await t.query(`UPDATE negotiations SET data = '{}'::jsonb, message = NULL, data_purged_at = now() WHERE id = $1`, [id]);
-        await t.query(`UPDATE negotiation_versions SET data = '{}'::jsonb, text_snapshot = '' WHERE negotiation_id = $1`, [id]);
+        // datos de la plantilla, los textos de cada versión, los valores propuestos de variables, los comentarios y el
+        // texto de cláusulas que se negoció (clause_overrides: lo que aceptó o propuso la contraparte). La copia de la
+        // plantilla y de sus cláusulas (texto propio de la organización) y el PDF subido se conservan.
+        await t.query(
+          `UPDATE negotiations SET data = '{}'::jsonb, clause_overrides = '{}'::jsonb, message = NULL, data_purged_at = now() WHERE id = $1`,
+          [id],
+        );
+        await t.query(
+          `UPDATE negotiation_versions SET data = '{}'::jsonb, clause_overrides = '{}'::jsonb, text_snapshot = '' WHERE negotiation_id = $1`,
+          [id],
+        );
         await t.query(`UPDATE negotiation_proposals SET old_value = '', new_value = '', comment = NULL WHERE negotiation_id = $1`, [id]);
         await t.query(`UPDATE negotiation_comments SET body = '', quote = NULL WHERE negotiation_id = $1`, [id]);
         return true;

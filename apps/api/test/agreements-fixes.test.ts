@@ -698,6 +698,65 @@ describe("retención de datos", () => {
       expect(r.json().error.code).toBe("purged");
     }
   }, 60_000);
+
+  // Auditoría F2-69 (D-16): la purga dejaba el texto de cláusulas aceptado de la contraparte, la vista volvía a
+  // renderizar el contrato, y la copia de los pasos del run conservaba las credenciales de los pasos HTTP.
+  it("la purga también borra las cláusulas negociadas, la vista no devuelve texto y los pasos HTTP quedan sin credenciales", async () => {
+    const { purgeWorkflowRunData, purgeNegotiationData } = await import("../src/modules/agreements/retention");
+    const { createBlobStore } = await import("../src/infra/storage");
+    const deps = { db, blobs: createBlobStore(), log: silent };
+    httpReply = () => ({ ok: true });
+    const wf = await createWorkflow({
+      name: `Retención pasos ${randomUUID().slice(0, 6)}`,
+      steps: [
+        {
+          id: randomUUID(),
+          type: "http_request",
+          name: "Avisar",
+          config: { url: "https://api.example.test/hook/ruta-secreta", headers: { Authorization: "Bearer credencial-http" }, saveAs: "r" },
+        },
+      ],
+    });
+    const run = (await startRun(wf.id, { dni: "12345678" })).json();
+    expect(run.status).toBe("completed");
+    expect(JSON.stringify((await db.one<any>(`SELECT steps FROM workflow_runs WHERE id = $1`, [run.id])).steps)).toContain("credencial-http");
+    await db.query(`UPDATE workflow_runs SET updated_at = now() - interval '400 days' WHERE id = $1`, [run.id]);
+    expect(await purgeWorkflowRunData(deps, { defaultDays: 365 })).toBeGreaterThanOrEqual(1);
+    const steps = JSON.stringify((await db.one<any>(`SELECT steps FROM workflow_runs WHERE id = $1`, [run.id])).steps);
+    expect(steps).not.toContain("credencial-http");
+    expect(steps).not.toContain("ruta-secreta");
+    expect(steps).toContain("Avisar"); // el paso sigue ahí: nombre y tipo
+    expect((await app.inject({ method: "GET", url: `/v1/workflow-runs/${run.id}`, headers: H() })).statusCode).toBe(200);
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/v1/negotiations",
+      headers: H(),
+      payload: {
+        title: "Con cláusulas",
+        documentTemplateId: templateIdForRetention(),
+        data: { cliente: "Persona Real" },
+        participants: [{ name: "Cli", email: "cli2@x.test", role: "Cliente" }],
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const nid = created.json().negotiation.id as string;
+    expect(created.json().text).toContain("Contrato con");
+    expect((await app.inject({ method: "POST", url: `/v1/negotiations/${nid}/cancel`, headers: H() })).statusCode).toBe(200);
+    const negotiated = JSON.stringify({ limite: "Texto aceptado de la contraparte" });
+    await db.query(`UPDATE negotiations SET clause_overrides = $2, updated_at = now() - interval '400 days' WHERE id = $1`, [nid, negotiated]);
+    await db.query(`UPDATE negotiation_versions SET clause_overrides = $2 WHERE negotiation_id = $1`, [nid, negotiated]);
+    expect(await purgeNegotiationData(deps, { defaultDays: 365 })).toBeGreaterThanOrEqual(1);
+    expect((await db.one<any>(`SELECT clause_overrides FROM negotiations WHERE id = $1`, [nid])).clause_overrides).toEqual({});
+    const versions = await db.query<any>(`SELECT clause_overrides FROM negotiation_versions WHERE negotiation_id = $1`, [nid]);
+    expect(versions.every((x) => Object.keys(x.clause_overrides).length === 0)).toBe(true);
+    const own = await app.inject({ method: "GET", url: `/v1/negotiations/${nid}`, headers: H() });
+    expect(own.statusCode).toBe(200);
+    expect(own.json().dataPurgedAt).toBeTruthy();
+    expect(own.json().text).toBe("");
+    expect(own.json().blocks).toEqual([]);
+    expect(own.json().negotiation.title).toBe("Con cláusulas");
+  }, 60_000);
 });
 
 // La plantilla de negociaciones del describe anterior (creada en su beforeAll).

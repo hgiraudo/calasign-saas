@@ -62,8 +62,7 @@ describe("appendEvent", () => {
     });
     vi.useRealTimers();
     expect(GENESIS_HASH).toBe("0".repeat(64));
-    const canonical =
-      '{"actor_id":"u1","actor_type":"user","data":{"a":1,"b":2},"ip":"203.0.113.9","occurred_at":"2026-11-03T12:00:00.000Z","seq":1,"type":"envelope.sent","user_agent":"UA/1"}';
+    const canonical = `{"actor_id":"u1","actor_label":"Ana","actor_type":"user","data":{"a":1,"b":2},"envelope_id":"${E}","ip":"203.0.113.9","occurred_at":"2026-11-03T12:00:00.000Z","seq":1,"type":"envelope.sent","user_agent":"UA/1","v":2}`;
     expect(r).toEqual({ seq: 1, hash: sha(`${"0".repeat(64)}\n${canonical}`) });
     expect(rows[0]).toMatchObject({ seq: 1, prev_hash: "0".repeat(64), hash: r.hash, actor_label: "Ana", tenant_id: T });
   });
@@ -88,8 +87,7 @@ describe("appendEvent", () => {
       GENESIS_HASH,
       r.hash,
     ]);
-    const canonical =
-      '{"actor_id":null,"actor_type":"system","data":{},"ip":null,"occurred_at":"2026-11-03T12:00:00.000Z","seq":1,"type":"envelope.expired","user_agent":null}';
+    const canonical = `{"actor_id":null,"actor_label":"CalaSign","actor_type":"system","data":{},"envelope_id":"${E}","ip":null,"occurred_at":"2026-11-03T12:00:00.000Z","seq":1,"type":"envelope.expired","user_agent":null,"v":2}`;
     expect(r.hash).toBe(sha(`${GENESIS_HASH}\n${canonical}`));
     expect(SYSTEM).toEqual({ type: "system", label: "CalaSign" });
   });
@@ -143,6 +141,8 @@ describe("verifyRows / verifyChain", () => {
     ["type", "otro"],
     ["actor_type", "user"],
     ["actor_id", "r9"],
+    ["actor_label", "Otro nombre"],
+    ["envelope_id", "33333333-3333-4333-8333-333333333333"],
     ["ip", "198.51.100.8"],
     ["user_agent", "UA2"],
     ["data", { i: 99 }],
@@ -165,10 +165,47 @@ describe("verifyRows / verifyChain", () => {
     expect(verifyRows([rows[0], rows[2], rows[1]])).toMatchObject({ ok: false, brokenAt: 3 });
   });
 
-  it("actor_label no entra en el hash (se puede mostrar distinto sin romper la evidencia)", async () => {
-    const { rows } = await chain();
-    rows[1] = { ...rows[1], actor_label: "Otro nombre" };
-    expect(verifyRows(rows).ok).toBe(true);
+  // Auditoría F2-5 (D-9). Los eventos escritos con la fórmula anterior (sin actor_label ni envelope_id) no se pueden
+  // recalcular: se siguen verificando con ella, y una cadena puede tener los dos tramos.
+  const v1Row = (prev: string, seq: number, extra: Record<string, unknown> = {}) => {
+    const row = {
+      tenant_id: T,
+      envelope_id: E,
+      seq,
+      type: "recipient.viewed",
+      actor_type: "recipient",
+      actor_id: `r${seq}`,
+      actor_label: "Beto",
+      ip: null,
+      user_agent: null,
+      data: { seq },
+      occurred_at: new Date(`2026-01-0${seq}T00:00:00.000Z`),
+      prev_hash: prev,
+      ...extra,
+    };
+    const canonical = `{"actor_id":"r${seq}","actor_type":"recipient","data":{"seq":${seq}},"ip":null,"occurred_at":"2026-01-0${seq}T00:00:00.000Z","seq":${seq},"type":"recipient.viewed","user_agent":null}`;
+    return { ...row, hash: sha(`${prev}\n${canonical}`) };
+  };
+
+  it("una cadena escrita con la fórmula anterior (v1) sigue verificando, y sus eventos nuevos (v2) encadenan sobre ella", async () => {
+    const a = v1Row(GENESIS_HASH, 1);
+    const b = v1Row(a.hash, 2);
+    expect(verifyRows([a, b])).toEqual({ ok: true, brokenAt: null, head: b.hash });
+    // En v1 el nombre mostrado no estaba cubierto: cambiarlo no rompe ESOS eventos (no se pueden recalcular).
+    expect(verifyRows([a, { ...b, actor_label: "Otro" }]).ok).toBe(true);
+
+    const f = fakeDb();
+    f.rows.push(a, b);
+    const r = await appendEvent(f.db, {
+      tenantId: T,
+      envelopeId: E,
+      type: "recipient.signed",
+      actor: { type: "recipient", id: "r3", label: "Beto" },
+    });
+    expect(r.seq).toBe(3);
+    expect(verifyRows(f.rows)).toEqual({ ok: true, brokenAt: null, head: r.hash });
+    // El evento nuevo sí cubre el nombre.
+    expect(verifyRows([a, b, { ...f.rows[2], actor_label: "Otro" }])).toEqual({ ok: false, brokenAt: 3, head: b.hash });
   });
 
   it("occurred_at como string ISO (otro driver) verifica igual", async () => {

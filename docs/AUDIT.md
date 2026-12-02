@@ -20,10 +20,10 @@ públicas y del firmante y por búsqueda dirigida en el resto de la consola (§2
 |---|---|---|---|---|
 | crítico | 1 | 1 | 0 | 0 |
 | alto | 15 | 13 | 2 | 0 |
-| medio | 28 | 24 | 4 | 0 |
+| medio | 28 | 25 | 3 | 0 |
 | bajo | 55 | 42 | 2 | 11 |
 | informativo | 2 | 0 | 0 | 2 |
-| **total** | **101** | **80** | **8** | **13** |
+| **total** | **101** | **81** | **7** | **13** |
 
 - **Lo más grave ya está corregido.** El crítico era un PDF de 713 bytes que tumbaba el proceso (F2-34). De los 15
   altos, 13 están corregidos: casi todos son entradas chicas (un correo, un número, un CSV, un XML, una plantilla, un
@@ -286,7 +286,7 @@ figuraba como no corregido en su bloque y se corrigió después (§2.10).
 | F2-73 | **alto** | corregido | `logic.ts:35-50` (`validateLogic`) | 500 campos número con la misma etiqueta y fórmulas largas eran 8,6 s | §2.8 |
 | F2-85 | **alto** | corregido | `packages/xades/src/index.ts:499-528` (`verifyXml`) | Verificar un XML con muchas referencias bloqueaba la API decenas de segundos | §2.9 |
 | F2-86 | **alto** | corregido | `packages/shared/src/agreements-engine.ts:510-592` (`renderTemplate`) | Una plantilla de 43 bytes bloqueaba la API 20 s | §2.9 |
-| F2-5 | medio | requiere decisión (D-9) | `infra/evidence.ts:30-40` | El hash de la cadena no cubre `actor_label` | §2.2 |
+| F2-5 | medio | corregido (§2.16) | `infra/evidence.ts:30-40` | El hash de la cadena no cubre `actor_label` | §2.2 |
 | F2-16 | medio | requiere decisión (D-10) | `oauth.ts:554-665` (canje de código y de refresh) contra las revocaciones: `oauth.ts:128-130`, `:864-881`, `:972-992`, `teams.ts:1234-1243`, `auth.ts:294`, `sessions.ts:138`, `member-access.ts:72` | Una revocación no alcanza a los tokens que se están emitiendo en ese instante | §2.3 |
 | F2-17 | medio | corregido (§2.16) | `identity/providers.ts:148-157,259` con `identity/kyc.ts:186,404-415` | Abandonar la página del proveedor de identidad consume un intento del firmante | §2.3 |
 | F2-26 | medio | corregido (§2.16) | `jobs.ts:137-140,585` contra `envelopes.ts:460` | Un sobre que no se puede sellar queda en `finalizing` para siempre | §2.4 |
@@ -1132,13 +1132,14 @@ Una por vez, a pedido del dueño del producto, cada una con su verificación, su
 | 2-Dic-2026 | Dependencias: `GHSA-x8j4-g9rr-8j87` (alta, `react-router` 6, publicada el 1-Dic-2026) | Cortaba `pnpm audit` y, con él, el QA y el deploy. En lugar de aceptarla se migró la web a `react-router` 7.18.5: la dependencia pasa de `react-router-dom` a `react-router` y los 39 archivos importan de ahí (`RouterProvider`, de `react-router/dom`). Sin cambios en las rutas | `pnpm audit --prod --audit-level high` vuelve a pasar; `tsc` de la web, QA completo, `--web` y `--e2e` | Nada |
 | 2-Dic-2026 | D-15, F2-57 (una organización con webhooks lentos ocupaba todos los workers) | Cupo de trabajos de la cola `webhook` en curso por organización al tomar trabajos (`infra/queue.ts`): por defecto 2, `WORKER_WEBHOOK_TENANT_CAP` lo cambia y 0 lo apaga. Sin cambio de esquema: las entregas llevan `tenantId` en el payload y la toma cuenta las que están en curso. El filtro va también en la búsqueda de candidatos, para que un atraso grande de una organización no deje la toma vacía para las demás | `apps/api/test/auditoria-cupo-webhooks.test.ts`, visto fallar sin el cambio; `queue.test.ts` y los tests de webhooks y celdas; QA completo | Es un tope blando (dos workers que toman a la vez pueden pasarse un instante) y las entregas encoladas antes del deploy no cuentan. Con un atraso de decenas de miles de entregas la toma lee el payload de cada candidato descartado: si se mide lenta, el paso siguiente es una columna `tenant_id` en `jobs`. Limitar los puertos de los webhooks sigue abierto en D-15 |
 | 2-Dic-2026 | D-16, F2-69 (la purga de una negociación dejaba texto negociado) | La purga vacía también `clause_overrides` (negociación y versiones). La vista de una negociación purgada ya no vuelve a renderizar la plantilla: sigue dando 200 con los metadatos y `dataPurgedAt`, sin texto, bloques ni cláusulas (la web ya muestra el aviso). En workflows, la purga deja enmascaradas las credenciales de los pasos HTTP en la copia de los pasos del run (encabezados, URL y cuerpo) | Test nuevo en `apps/api/test/agreements-fixes.test.ts`, visto fallar sin el cambio; tests de acuerdos, negociaciones y workflows; QA completo | Se conservan a propósito la copia de la plantilla y de sus cláusulas (texto propio de la organización) y el PDF subido: borrarlos no tiene vuelta y es política de retención. Las negociaciones purgadas antes de este cambio conservan sus `clause_overrides` (la purga no vuelve a pasar por ellas), aunque la vista ya no los muestra. Sigue abierto en D-16 si una cláusula propuesta por la contraparte puede traer variables o marcas de firma |
+| 2-Dic-2026 | D-9, F2-5 (el hash de la cadena no cubría `actor_label`) | Versión 2 de la fórmula para los eventos nuevos: suma `actor_label`, `envelope_id` y `v: 2`. Los eventos ya escritos no se tocan: el verificador (`verifyRows`) acepta cada evento con la fórmula que reproduce su hash, y una cadena puede tener un tramo v1 y otro v2. Sin columna nueva. El archivo de evidencia que se exporta a sistemas externos trae `hashVersion` por evento y la receta de las dos versiones | `apps/api/test/evidence-chain.test.ts` (cambiar `actor_label` o `envelope_id` de un evento v2 rompe la cadena; una cadena v1 sigue verificando y encadena eventos v2), visto fallar sin el cambio; tests de evidencia, verificación y certificado; QA completo con e2e | En los eventos anteriores al cambio el nombre sigue sin estar cubierto (no se pueden recalcular). Volver a una versión anterior de la API haría ver como rotas las cadenas con eventos v2. Una futura anonimización a pedido tendrá que contemplar que el nombre ahora entra en el hash |
 
 ---
 
 ## 3. Requiere decisión
 
 Lo que no se ejecuta sin que lo decidas. D-1 a D-5 y D-8 eran del método de trabajo y ya las resolviste al aprobar
-las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D-9, D-10 y D-14 a D-18 (D-11, D-12 y D-13 se resolvieron, y en parte D-15 y D-16; §2.16).
+las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D-10 y D-14 a D-18 (D-9, D-11, D-12 y D-13 se resolvieron, y en parte D-15 y D-16; §2.16).
 
 | # | Tema | Por qué no lo resuelvo solo |
 |---|---|---|
@@ -1150,7 +1151,7 @@ las propuestas de la Fase 0; quedan como constancia. Siguen abiertas D-6, D-7, D
 | D-6 | **CI.** No hay workflows; el QA corre por timers en esta máquina. La Fase 6 pide proponer uno | Las suites tardan ~17 min y usan PGlite y Playwright; el costo y qué corre en cada push se decide antes de escribirlo |
 | D-7 | **Cobertura.** No está configurada. Medirla exige sumar `@vitest/coverage-v8` (dependencia nueva) | Misma regla de dependencias que D-5 |
 | D-8 | **Pentest (Fase 7).** Sólo contra la API efímera local que levanta `qa.sh`. `dev.calasign.com` queda fuera salvo el modo pasivo que ya corre el QA nocturno | Dev es un entorno propio, pero dynamic-form ya usa CalaSign para un cliente (argos-seguros, `ARQUITECTURA.md` §9): antes de atacarlo hay que confirmar contra qué entorno apunta |
-| D-9 | **Qué cubre el hash de la evidencia (F2-5).** Sumar `actor_label` (y el id del sobre) al hash de cada evento, con una versión nueva de la fórmula para los eventos futuros | Cambia el formato de la evidencia legal y el verificador tiene que entender las dos versiones; los eventos existentes no se pueden reescribir |
+| D-9 | **Resuelta (§2.16).** **Qué cubre el hash de la evidencia (F2-5).** Sumar `actor_label` (y el id del sobre) al hash de cada evento, con una versión nueva de la fórmula para los eventos futuros | Cambia el formato de la evidencia legal y el verificador tiene que entender las dos versiones; los eventos existentes no se pueden reescribir |
 | D-10 | **Revocaciones de OAuth contra emisiones simultáneas (F2-16).** Un candado compartido que tomen los canjes y bloqueen las revocaciones, y el PATCH de scopes dentro de una transacción | No se puede probar sobre PGlite: hace falta un test contra un Postgres real, que hoy la suite no tiene. Tocar siete puntos de revocación sin ese test es arriesgado |
 | D-11 | **Resuelta (§2.16).** Abandonar la verificación de identidad consume un intento (F2-17, F2-18).** Tratar `expired` y `abandoned` del proveedor como vencimiento sin intento | Cambia qué eventos quedan en la evidencia y cuándo se bloquea a un firmante: es una regla de producto |
 | D-12 | **Resuelta (§2.16).** Sobres trabados en `finalizing` y eventos que faltan (F2-26, F2-27, F2-28). Permitir anular un sobre cuya finalización falló sin arreglo posible (y mostrarlo en la web), y registrar en la evidencia que se quitó el sello de empresa o un adjunto | Cambia la máquina de estados del sobre, la API pública y qué eventos tiene la evidencia; anular un sobre que todos firmaron avisa a los firmantes |

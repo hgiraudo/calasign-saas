@@ -65,6 +65,12 @@ Cada evento: actor (`user`, `api_key`, `recipient`, `system`), IP, user agent, d
 - PDF final sellado y `envelope_events`: se conservan siempre (la retención no los toca). Hoy no hay Object Lock en el
   almacenamiento ni un bloqueo a nivel base de datos: la inmutabilidad la da la cadena de hashes (cualquier cambio se
   detecta al verificar). Un bucket con Object Lock para los PDF finales queda como trabajo pendiente.
+- Fórmula del hash de `envelope_events` (`infra/evidence.ts`): `sha256(prev_hash + "\n" + JSON canónico)`. La
+  versión 1 cubre `seq`, `type`, `actor_type`, `actor_id`, `ip`, `user_agent`, `data` y `occurred_at`. Desde el
+  2-Dic-2026 los eventos nuevos se escriben con la versión 2, que suma `actor_label`, `envelope_id` y `v: 2`. Los
+  eventos anteriores no se recalculan: el verificador acepta cada evento con la fórmula con la que nació, y una cadena
+  puede tener los dos tramos. No hay columna de versión (se deduce: la fórmula que reproduce el hash). Volver a una
+  versión de la API anterior a este cambio haría ver como rotas las cadenas con eventos v2.
 - Datos personales de destinatarios: todavía no hay una función de anonimización a pedido (LGPD / Ley 1581 / Ley
   172-13 / Ley 29733). Hasta que exista, un pedido de supresión se atiende con la retención (originales, adjuntos,
   imágenes y fotos) y lo que la evidencia legal exige conservar se mantiene.

@@ -139,7 +139,7 @@ no tiene `minimumReleaseAge`, que llega con pnpm 10.16):
 | `nodemailer` 10.0.16 (3 moderadas) | 10.1.4 | 18-Oct-2026 | ✅ **Subido el 5-Nov-2026 a 10.1.7** (la última de 10.1, del mismo día; 10.2 y 10.3 traen cambios nuevos y no hacen falta) |
 | `fast-uri` 3.1.8 / 4.2.2 (vía `ajv` y `@fastify/ajv-compiler`) | 3.1.9 / 4.2.3 | 19-Oct-2026 | ✅ **Subido el 4-Nov-2026** en el lockfile (`pnpm update -r --depth Infinity fast-uri`: los rangos ya lo admitían, sin `overrides`) |
 | `vite` 6.4.4 (dev) | 6.4.5 | 21-Oct-2026 | ✅ **Subido el 5-Nov-2026** |
-| `glob`/`minimatch` (vía `@fastify/static`) | majors nuevos | — | con la próxima subida de `@fastify/static` |
+| `glob`/`minimatch` (vía `@fastify/static`) | `glob` `GHSA-3g3m-2fjr-6pw4`: 13.0.7; las demás, majors nuevos | 13.0.7: 6-Nov-2026 | ✅ **`glob` 13.0.7 subido el 3-Dic-2026** sólo en el lockfile (`pnpm update -r --depth Infinity glob`: cabe en el `^13.0.0` de `@fastify/static` 10.1.6, mismas dependencias que 13.0.6). Las otras tres piden un major y van con la próxima subida de `@fastify/static`: `glob` `GHSA-qxr8-q827-836c` (14.0.6), `minimatch` `GHSA-g3hv-75wg-m249` (11.0.1) y `GHSA-c859-jr93-m5j4` (11.0.8, publicada el 1-Dic-2026: `escape()` no escapa todo) |
 | `react-router` 6 | major nuevo; desde el 1-Dic-2026 también una alta (`GHSA-x8j4-g9rr-8j87`, ReDoS al resolver rutas con barra final, sin arreglo en la rama 6) | — | ✅ **Migrado el 2-Dic-2026 a `react-router` 7.18.5** (del 27-Oct-2026; 7.18.6 y 7.18.7 no cumplían los 14 días). `apps/web` depende de `react-router` en lugar de `react-router-dom`; `RouterProvider` sale de `react-router/dom`. No hizo falta excepción en `ignoreGhsas` |
 
 **4-Nov-2026**, tras subir vitest y fast-uri: osv-scanner pasa de 29 a **16** (0 críticas; la única alta es la de
@@ -157,6 +157,7 @@ días; `qs` y `@eslint/plugin-kit` ya estaban en las 11 del 5-Nov y no tenían f
 | `qs` 6.15.1 (sólo dev: `@stryker-mutator/core` → `typed-rest-client` 2.3.1, que lo fija exacto) | 4 moderadas | Ninguna en producción: el test de mutación no recibe entradas de afuera | 6.16.1 | 14-Oct-2026 | Sin camino patch/minor: Stryker 10.1 sigue en `typed-rest-client ~2.3.0`; se va con la subida de Stryker que traiga `typed-rest-client` 3 (ya pide `qs ^6.16.1`) |
 | `@eslint/plugin-kit` 0.2.8 (dev) | 1 baja (ReDoS en comentarios de configuración) | Ninguna: corre sobre el código propio | 0.3.4 (0.x: cambio de menor = mayor) | 2025 | Con la próxima subida de ESLint |
 | `cross-spawn` 7.0.6 (vía `@modelcontextprotocol/sdk` 1.32.1, rango `^7.0.5`) | 1 crítica (`GHSA-ghv9-86vm-4v8m`, publicada el 1-Dic-2026): inyección de comandos **en Windows** al lanzar archivos por lotes | Ninguna: la API corre en Linux, y dentro del SDK sólo lo carga `client/stdio.js`, que la API no importa (usa `server/mcp.js` y los transportes HTTP; sin `cross-spawn` ni `stdio` en `apps/` ni `packages/`) | 7.1.0 | 28-Nov-2026 | **Aceptada temporalmente el 1-Dic-2026** en `pnpm.auditConfig.ignoreGhsas`: cortaba `pnpm audit` y, con él, todo `qa.sh` y el deploy, y el arreglo no cumple los 14 días (el paquete sacó ocho versiones en once horas tras dos años sin publicar: justo el caso para el que existe la espera). **Desde el 12-Dic-2026**: subir `cross-spawn` a 7.1.x sólo en el lockfile (override temporal, como con `hono`) y sacar el GHSA de `ignoreGhsas` |
+| `node-forge` 1.4.3 (directo en `apps/api` y `packages/firmador`, fijado exacto) | 1 baja (`GHSA-w73w-hhm4-q25p`, publicada el 1-Dic-2026): lee mal las claves RSA de más de dos primos y una firma hecha con ellas puede filtrar un factor | Baja: forge sólo **lee** los `.p12`; la firma la hace `crypto` de Node (probado el 2-Dic-2026 con una clave de tres primos: las firmas verificaron y no filtraron factor) | 1.4.4 | 23-Nov-2026 | **Desde el 7-Dic-2026**: subir a 1.4.4 en los dos `package.json` (por tocar un `package.json`, va por PR) |
 
 **15-Nov-2026**, con `hono` 4.13.16: osv-scanner pasa de 22 a **17**; `pnpm audit --prod`, de 16 a 11 (0 críticas,
 la alta de `zod` ignorada).
@@ -166,6 +167,10 @@ Quedan `node-forge` (18-Nov) y las que no tienen camino patch/minor.
 
 **29-Nov-2026**, con `node-forge` 1.4.3: `pnpm audit --prod` pasa de 9 a **5** (0 críticas, la alta de `zod` ignorada;
 quedan las 4 moderadas de `glob`, `minimatch` y `react-router`, que piden un major) y osv-scanner, de 15 a **11**.
+
+**3-Dic-2026**, con `glob` 13.0.7 (y `react-router` 7 desde el 2-Dic): `pnpm audit --prod` pasa de 7 a **6** (1 crítica y
+1 alta ignoradas, `cross-spawn` y `zod`; 3 moderadas de `glob`/`minimatch` que piden un major; 1 baja de `node-forge`) y
+osv-scanner, de 14 a **13**.
 
 ### 5.2 Herramientas de SAST y DAST (sin Docker)
 

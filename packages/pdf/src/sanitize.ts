@@ -719,7 +719,7 @@ const FILTER_KINDS: Record<string, CappedFilter> = {
  * predictor que no se sabe decodificar: quien llama no puede saber qué dibuja un lector con él. En `spent` se suma lo
  * que se decodificó en cada paso (`max` en el que supera el tope), se devuelva o no.
  */
-function decodeStreamCapped(s: PDFRawStream, max: number, spent?: { bytes: number }): Uint8Array | null {
+export function decodeStreamCapped(s: PDFRawStream, max: number, spent?: { bytes: number }): Uint8Array | null {
   const ctx = s.dict.context;
   const f = resolve(ctx, s.dict.get(N("Filter")));
   const filters = f instanceof PDFArray ? f.asArray() : [f];

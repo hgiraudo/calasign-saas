@@ -10,8 +10,6 @@ import {
   PDFDocument,
   PDFName,
   PDFNumber,
-  PDFObjectParser,
-  PDFObjectStreamParser,
   PDFPageLeaf,
   PDFRawStream,
   PDFRef,
@@ -20,7 +18,8 @@ import {
   type PDFObject,
 } from "pdf-lib";
 import { findLastStartXref } from "./incremental";
-import { xrefStreamFits } from "./stream-budget";
+import { DecodeBudgetError } from "./stream-budget";
+import { ViewerObjects, XrefUndeterminable, readViewerXref, type ViewerStart, type XrefBudget, type XrefEntry } from "./viewer-xref";
 
 export type ChangesAfter = "none" | "evidence_only" | "content";
 
@@ -671,16 +670,14 @@ function lookupArray(ctx: PDFContext, o: PDFObject | undefined): PDFObject[] | u
  * descomprimidos y el control de ambigüedad de cada revisión firmada. No se comparten entre llamadas: un `Uint8Array`
  * de un pool (Buffer.from de algo chico) comparte su ArrayBuffer con otros datos que cambian entre llamadas.
  */
-export interface RevisionCache {
+export interface RevisionCache extends XrefBudget {
   readonly pdf: Uint8Array;
-  text?: string;
-  readonly objStms: Map<string, PDFContext>;
   readonly ambiguity: Map<number, Promise<boolean>>;
 }
 
 /** Caché para varias llamadas a changesAfterRevision sobre el mismo `pdf` (las revisiones de una misma validación). */
 export function revisionCache(pdf: Uint8Array): RevisionCache {
-  return { pdf, objStms: new Map(), ambiguity: new Map() };
+  return { pdf, objStms: new Map(), decoded: { bytes: 0 }, ambiguity: new Map() };
 }
 
 /**
@@ -754,140 +751,7 @@ function signedRevisionAmbiguous(pdf: Uint8Array, end: number, signed: PDFDocume
 // después), apuntar un objeto a una versión vieja dentro de lo firmado o marcarlo libre: pdf-lib vería lo firmado y el
 // lector otra cosa. Por eso, en las revisiones posteriores a la firma, cada objeto se toma de donde lo toma el lector.
 
-type XrefEntry = { num: number; kind: "n"; offset: number } | { num: number; kind: "f" } | { num: number; kind: "c"; stream: number };
-
-interface XrefSection {
-  entries: XrefEntry[];
-  root: PDFObject | undefined;
-  prev: number | null;
-  xrefStm: number | null;
-}
-
-function numberOf(o: PDFObject | undefined): number | null {
-  return o instanceof PDFNumber ? o.asNumber() : null;
-}
-
-/** Objeto indirecto en `offset`: el encabezado tiene que ser "num gen obj" (con `expectNum`, ese número). */
-function objectAt(pdf: Uint8Array, offset: number, ctx: PDFContext, expectNum?: number): { num: number; gen: number; obj: PDFObject } {
-  const head = Buffer.from(pdf.subarray(offset, offset + 64)).toString("latin1");
-  const m = /^\s*(\d+)\s+(\d+)\s+obj/.exec(head);
-  if (!m || (expectNum !== undefined && Number(m[1]) !== expectNum)) throw new Error(`xref inconsistente en ${offset}`);
-  const obj = PDFObjectParser.forBytes(pdf.subarray(offset + m[0].length), ctx).parseObject();
-  return { num: Number(m[1]), gen: Number(m[2]), obj };
-}
-
-/**
- * Sección xref en `offset` (absoluto). Los offsets del archivo (entradas, /Prev, /XRefStm) se miden desde el encabezado
- * `%PDF-` (pdf.js hace `moveStart` ahí): se devuelven absolutos sumándoles `shift`.
- */
-function readXrefSection(pdf: Uint8Array, offset: number, ctx: PDFContext, shift: number, rc: RevisionCache): XrefSection {
-  const head = Buffer.from(pdf.subarray(offset, Math.min(pdf.length, offset + 16))).toString("latin1");
-  if (/^\s*xref/.test(head)) return readXrefTable(pdf, offset, ctx, shift, rc);
-  const { obj } = objectAt(pdf, offset, ctx);
-  if (!(obj instanceof PDFRawStream) || obj.dict.get(PDFName.of("Type")) !== PDFName.of("XRef")) throw new Error("startxref no apunta a un xref");
-  return readXrefStream(obj, shift);
-}
-
-function readXrefTable(pdf: Uint8Array, offset: number, ctx: PDFContext, shift: number, rc: RevisionCache): XrefSection {
-  // Texto del archivo (compartido entre las revisiones, que son prefijos del mismo archivo), acotado a `pdf`.
-  const { text, base } = latin1(pdf, rc);
-  const limit = base + pdf.length;
-  let pos = base + offset;
-  const at = (src: string) => {
-    const r = new RegExp(src, "y");
-    r.lastIndex = pos;
-    const m = r.exec(text);
-    if (m) pos = r.lastIndex;
-    return m;
-  };
-  at("\\s*");
-  if (!at("xref")) throw new Error("xref esperado");
-  const entries: XrefEntry[] = [];
-  for (;;) {
-    at("\\s*");
-    if (text.startsWith("trailer", pos)) break;
-    const sub = at("(\\d+)[ \\t]+(\\d+)");
-    if (!sub) throw new Error("subsección xref inválida");
-    const first = Number(sub[1]);
-    const count = Number(sub[2]);
-    for (let k = 0; k < count; k++) {
-      at("\\s*");
-      const e = at("(\\d{10}) (\\d{5}) ([nf])");
-      if (!e || pos > limit) throw new Error("entrada xref inválida");
-      const num = first + k;
-      entries.push(e[3] === "n" ? { num, kind: "n", offset: Number(e[1]) + shift } : { num, kind: "f" });
-    }
-  }
-  if (pos > limit) throw new Error("xref fuera de la revisión");
-  const trailer = PDFObjectParser.forBytes(pdf.subarray(pos - base + "trailer".length), ctx).parseObject();
-  if (!(trailer instanceof PDFDict)) throw new Error("trailer inválido");
-  const plus = (n: number | null) => (n === null ? null : n + shift);
-  return {
-    entries,
-    root: trailer.get(PDFName.of("Root")),
-    prev: plus(numberOf(trailer.get(PDFName.of("Prev")))),
-    xrefStm: plus(numberOf(trailer.get(PDFName.of("XRefStm")))),
-  };
-}
-
-function readXrefStream(stream: PDFRawStream, shift: number): XrefSection {
-  const d = stream.dict;
-  const nums = (o: PDFObject | undefined) => (o instanceof PDFArray ? o.asArray().map((x) => numberOf(x) ?? 0) : null);
-  const w = nums(d.get(PDFName.of("W")));
-  if (!w || w.length !== 3) throw new Error("xref stream sin /W");
-  const index = nums(d.get(PDFName.of("Index"))) ?? [0, numberOf(d.get(PDFName.of("Size"))) ?? 0];
-  const data = decodePDFRawStream(stream).decode();
-  const field = (pos: number, len: number, def: number) => {
-    if (len === 0) return def;
-    let v = 0;
-    for (let i = 0; i < len; i++) v = v * 256 + data[pos + i];
-    return v;
-  };
-  const rowLen = w[0] + w[1] + w[2];
-  // Lo declarado tiene que entrar en los datos: con /W [0 0 0] el control de más abajo no cortaba nunca.
-  if (
-    !xrefStreamFits(
-      w,
-      index.filter((_, i) => i % 2 === 1),
-      data.length,
-    )
-  )
-    throw new Error("xref stream inconsistente");
-  const entries: XrefEntry[] = [];
-  let pos = 0;
-  for (let i = 0; i + 1 < index.length; i += 2) {
-    for (let k = 0; k < index[i + 1]; k++, pos += rowLen) {
-      if (pos + rowLen > data.length) throw new Error("xref stream corto");
-      const type = field(pos, w[0], 1);
-      const a = field(pos + w[0], w[1], 0);
-      const num = index[i] + k;
-      if (type === 0) entries.push({ num, kind: "f" });
-      else if (type === 1) entries.push({ num, kind: "n", offset: a + shift });
-      else if (type === 2) entries.push({ num, kind: "c", stream: a });
-    }
-  }
-  const prev = numberOf(d.get(PDFName.of("Prev")));
-  return { entries, root: d.get(PDFName.of("Root")), prev: prev === null ? null : prev + shift, xrefStm: null };
-}
-
 class RootChangedError extends Error {}
-
-/**
- * El texto latin1 del PDF, una vez por validación: antes se copiaba el archivo entero por cada sección de xref y miles
- * de secciones (/Prev) en un PDF de decenas de MB bloqueaban la API varios minutos. Se decodifica exactamente el rango
- * de `rc.pdf` (no todo su ArrayBuffer, que en un pool tiene otros datos); una vista que no está dentro de ese rango se
- * decodifica aparte.
- */
-function latin1(pdf: Uint8Array, rc: RevisionCache): { text: string; base: number } {
-  const top = rc.pdf;
-  const inside = pdf.buffer === top.buffer && pdf.byteOffset >= top.byteOffset && pdf.byteOffset + pdf.byteLength <= top.byteOffset + top.byteLength;
-  if (!inside) return { text: Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength).toString("latin1"), base: 0 };
-  rc.text ??= Buffer.from(top.buffer, top.byteOffset, top.byteLength).toString("latin1");
-  return { text: rc.text, base: pdf.byteOffset - top.byteOffset };
-}
-
-/** Tope de secciones de xref en la cadena de una revisión (un documento real tiene pocas). */
-const MAX_XREF_SECTIONS = 2000;
 
 // ───────────────────── Dónde empieza a leer el lector ─────────────────────
 // pdf.js (el visor de la web) no lee el xref como pdf-lib ni como un parser estricto:
@@ -900,13 +764,6 @@ const MAX_XREF_SECTIONS = 2000;
 // Se controlan todas las lecturas posibles: alcanza con que una difiera de pdf-lib.
 
 const isPdfjsSpace = (c: number) => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
-
-interface ViewerStart {
-  /** Offset absoluto del xref inicial. */
-  at: number;
-  /** Desde dónde se miden los offsets del archivo (posición del encabezado). */
-  shift: number;
-}
 
 function headerOffset(buf: Buffer): number {
   const i = buf.subarray(0, 1024).indexOf("%PDF-");
@@ -972,7 +829,10 @@ export async function viewerDiffersFromPdfLib(pdf: Uint8Array, loaded: PDFDocume
     try {
       viewer = await asViewerSees(pdf, 0, loaded, start, rc);
     } catch (e) {
-      if (e instanceof RootChangedError) return true;
+      if (e instanceof DecodeBudgetError) throw e;
+      // No se puede saber qué lee el lector: no se puede afirmar que ve lo mismo que pdf-lib.
+      if (e instanceof RootChangedError || e instanceof XrefUndeterminable) return true;
+      // El xref no se puede leer: el lector reconstruye el índice recorriendo el archivo, como pdf-lib.
       continue;
     }
     if (viewer === loaded) continue;
@@ -994,95 +854,82 @@ export async function viewerDiffersFromPdfLib(pdf: Uint8Array, loaded: PDFDocume
  */
 async function asViewerSees(pdf: Uint8Array, end: number, loaded: PDFDocument, start: ViewerStart, rc: RevisionCache): Promise<PDFDocument> {
   const ctx = loaded.context;
-  const sections: XrefSection[] = [];
-  const seen = new Set<number>();
-  // Los objetos que las revisiones posteriores no listan, el lector los busca siguiendo /Prev. La cadena tiene que
-  // seguir en el xref de la revisión firmada: con un /Prev a un xref más viejo (o sin /Prev) el lector resolvería esos
-  // objetos con versiones anteriores a lo firmado (o no los encontraría), y pdf-lib seguiría viendo lo firmado.
-  // La revisión firmada, leída con el mismo criterio que el documento completo.
-  const signedStarts =
-    end > 0
-      ? viewerStarts(pdf.subarray(0, end))
-          .filter((s) => s.shift === start.shift)
-          .map((s) => s.at)
-      : [];
-  let off: number | null = start.at;
-  while (off !== null && off >= end) {
-    if (seen.has(off) || off >= pdf.length) throw new Error("cadena de xref inválida");
-    seen.add(off);
-    // Como un cambio de /Root: se trata como ambiguo (un error genérico se tomaría como "sin diferencias").
-    if (seen.size > MAX_XREF_SECTIONS) throw new RootChangedError("demasiadas secciones de xref");
-    const s = readXrefSection(pdf, off, ctx, start.shift, rc);
-    sections.push(s);
-    // Archivo híbrido: las entradas del xref stream (/XRefStm) valen menos que las de la tabla.
-    if (s.xrefStm !== null) {
-      const { obj } = objectAt(pdf, s.xrefStm, ctx);
-      if (!(obj instanceof PDFRawStream)) throw new Error("/XRefStm inválido");
-      sections.push({ ...readXrefStream(obj, start.shift), root: undefined, prev: null });
-    }
-    off = s.prev;
-  }
-  if (!sections.length) throw new Error("revisión posterior sin xref");
-  if (end > 0 && (off === null || !signedStarts.includes(off))) throw new Error("la revisión posterior no continúa el xref de la revisión firmada");
+  // Tras una firma (end > 0) se leen sólo las secciones posteriores y todo lo que no se pueda leer es un error. Los
+  // objetos que esas secciones no listan, el lector los busca siguiendo la cadena: tiene que seguir en el xref de la
+  // revisión firmada, leída con el mismo criterio que el documento completo (readViewerXref lo exige).
+  const strict = end > 0;
+  const starts = strict
+    ? viewerStarts(pdf.subarray(0, end))
+        .filter((s) => s.shift === start.shift)
+        .map((s) => s.at)
+    : [];
+  const xref = readViewerXref(pdf, start, ctx, rc, strict ? { end, starts } : undefined);
+  // Ninguna sección legible: el lector reconstruye el índice recorriendo el archivo.
+  if (!xref.top) throw new Error("xref ilegible");
+  const view = new ViewerObjects(pdf, xref.entries, start.shift, rc);
+  const root = xref.top.get(PDFName.of("Root"));
+  // Si por el xref no se llega a un catálogo con su árbol de páginas, pdf.js descarta el xref y reconstruye el índice.
+  if (!strict && !catalogReadable(view, xref.entries, root)) throw new Error("catálogo ilegible por el xref");
   // Un cambio de /Root reemplaza el documento entero: una revisión de evidencia no lo cambia.
-  const root = sections[0].root;
   if (!(root instanceof PDFRef) || ctx.trailerInfo.Root?.toString() !== root.toString()) throw new RootChangedError("la revisión cambia /Root");
 
-  // Entrada efectiva de cada objeto: gana la sección más nueva (sections[0]).
-  const effective = new Map<number, XrefEntry>();
-  for (const s of sections) for (const e of s.entries) if (!effective.has(e.num)) effective.set(e.num, e);
-
-  const objStms = new Map<number, PDFContext>();
-  const objStmContext = async (num: number): Promise<PDFContext> => {
-    const cached = objStms.get(num);
-    if (cached) return cached;
-    const loc = effective.get(num);
-    if (!loc || loc.kind !== "n") throw new Error(`ObjStm ${num} fuera de las revisiones posteriores`);
-    const scratch = PDFContext.create();
-    const { gen, obj } = objectAt(pdf, loc.offset, scratch, num);
-    if (!(obj instanceof PDFRawStream) || obj.dict.get(PDFName.of("Type")) !== PDFName.of("ObjStm")) throw new Error("ObjStm inválido");
-    // El mismo stream se descomprime una sola vez entre revisiones y lecturas de esta validación. La clave es su posición
-    // en el archivo, su número y generación, su diccionario y el hash de sus bytes (pdf-lib copia los bytes del stream,
-    // así que su byteOffset no dice nada: dos streams del mismo largo y diccionario chocaban).
-    const decoded = rc.objStms;
-    const key = `${loc.offset}:${num}:${gen}:${obj.dict.toString()}:${h(obj.contents)}`;
-    let parsed = decoded.get(key);
-    if (!parsed) {
-      await PDFObjectStreamParser.forStream(obj).parseIntoContext();
-      decoded.set(key, (parsed = scratch));
-    }
-    objStms.set(num, parsed);
-    return parsed;
-  };
-
-  // Lo que el lector ve de cada objeto de esas revisiones (null: objeto libre).
+  // Lo que el lector ve de cada objeto (null: no lo encuentra).
   const viewer: { ref: PDFRef; obj: PDFObject | null; entry: XrefEntry }[] = [];
+  // Referencias que al lector le dan error: según dónde se usen, muestra el documento sin ese objeto o reconstruye el
+  // índice. No se puede saber cuál de las dos.
+  const broken: PDFRef[] = [];
+  // Lo mismo, por una generación vieja del número (un número de objeto reutilizado): sólo importa si algo la usa.
+  const stale: PDFRef[] = [];
   const refsByNum = new Map<number, PDFRef[]>();
   for (const [ref] of ctx.enumerateIndirectObjects()) refsByNum.set(ref.objectNumber, [...(refsByNum.get(ref.objectNumber) ?? []), ref]);
-  // En el documento entero (end = 0), una entrada suelta que no se puede leer se saltea: un lector solo reconstruye el
-  // índice (como pdf-lib) si llega a pedir ese objeto. Cortar todo el control ahí dejaba pasar un PDF con contenido
-  // duplicado con solo romper la entrada de un objeto que nadie usa. Tras una firma (end > 0) sigue siendo estricto.
-  const tolerant = end === 0;
-  for (const e of effective.values()) {
+  for (const e of xref.entries.values()) {
     if (e.num === 0) continue;
-    try {
-      if (e.kind === "f") {
-        for (const ref of refsByNum.get(e.num) ?? []) viewer.push({ ref, obj: null, entry: e });
-      } else if (e.kind === "n") {
-        const { gen, obj } = objectAt(pdf, e.offset, ctx, e.num);
-        const type = obj instanceof PDFRawStream ? obj.dict.get(PDFName.of("Type")) : undefined;
-        if (type === PDFName.of("ObjStm") || type === PDFName.of("XRef")) continue; // pdf-lib no los guarda como objetos
-        viewer.push({ ref: PDFRef.of(e.num, gen), obj, entry: e });
-      } else {
-        const ref = PDFRef.of(e.num, 0);
-        const obj = (await objStmContext(e.stream)).lookup(ref);
-        if (!obj) throw new Error(`objeto ${e.num} ausente de su ObjStm`);
-        viewer.push({ ref, obj, entry: e });
+    const refs = refsByNum.get(e.num) ?? [];
+    const r = view.read(e, ctx);
+    if (r.status === "null") {
+      for (const ref of refs) viewer.push({ ref, obj: null, entry: e });
+    } else if (r.status === "broken") {
+      broken.push(...(refs.length ? refs : [PDFRef.of(e.num, e.kind === "n" ? e.gen : 0)]));
+    } else {
+      // También los /ObjStm y /XRef: pdf-lib no los guarda como objetos, pero si con ese número ve otra cosa (un
+      // contenido reemplazado por un stream con /Type /ObjStm), el lector muestra el stream nuevo y pdf-lib el viejo.
+      viewer.push({ ref: PDFRef.of(e.num, r.gen), obj: r.obj, entry: e });
+      for (const ref of refs) {
+        if (ref.generationNumber === r.gen) continue;
+        // Otra generación del mismo número: sin comprimir, al lector le da error; comprimido, no la mira.
+        if (e.kind === "n") stale.push(ref);
+        else viewer.push({ ref, obj: r.obj, entry: e });
       }
-    } catch (err) {
-      if (!tolerant) throw err;
     }
   }
+  const reachable = reachableTags(loaded);
+  if (!strict) {
+    // Documento entero: lo que pdf-lib alcanza desde el catálogo y el xref no lista, el lector no lo encuentra (pdf-lib
+    // lee los objetos del archivo aunque ningún xref los nombre). Y una referencia que para pdf-lib no lleva a nada
+    // puede llevar a algo en el lector.
+    for (const tag of reachable) {
+      const [num, gen] = tag.split(" ").map(Number);
+      if (!num) continue;
+      const ref = PDFRef.of(num, gen);
+      const e = xref.entries.get(num);
+      const now = ctx.lookup(ref);
+      if (!e) {
+        if (now !== undefined) viewer.push({ ref, obj: null, entry: { num, kind: "f" } });
+      } else if (now === undefined && e.kind !== "f") {
+        const expected = e.kind === "n" ? e.gen : 0;
+        if (gen === expected) continue; // ya está en `viewer`
+        if (e.kind === "n") stale.push(ref);
+        else {
+          const r = view.read(e, ctx);
+          if (r.status === "ok") viewer.push({ ref, obj: r.obj, entry: e });
+          else if (r.status === "broken") broken.push(ref);
+        }
+      }
+    }
+  }
+  const used = (ref: PDFRef) => reachable.has(ref.tag);
+  if ((strict ? broken.length > 0 : broken.some(used)) || stale.some(used))
+    throw new XrefUndeterminable("el xref lleva a un objeto que no se puede leer");
 
   const canon = new Canon(ctx);
   // Primero byte a byte (barato, sin seguir referencias: cada objeto referenciado se compara por su propia entrada) y,
@@ -1093,35 +940,39 @@ async function asViewerSees(pdf: Uint8Array, end: number, loaded: PDFDocument, s
     return now === undefined || (!sameBytes(obj, now) && canon.of(obj) !== canon.of(now));
   });
   if (!differs.length) return loaded;
-  // Si ningún objeto que difiere se alcanza desde el catálogo (objetos liberados o huérfanos, que muchos editores dejan),
-  // el lector arma el mismo documento que pdf-lib: no hace falta recargarlo.
-  const reachable = reachableTags(loaded);
+  // Si ningún objeto que difiere se alcanza desde el catálogo (objetos liberados o huérfanos, que muchos editores dejan,
+  // y los /ObjStm y /XRef, que pdf-lib no guarda), el lector arma el mismo documento que pdf-lib: no hace falta recargarlo.
   if (differs.every(({ ref }) => !reachable.has(ref.tag))) return loaded;
 
-  // Hay diferencias: documento nuevo con los objetos que ve el lector (los parseados arriba son del contexto de `loaded`).
+  // Hay diferencias: documento nuevo con los objetos que ve el lector, creados en su contexto.
   const doc = await PDFDocument.load(pdf, { updateMetadata: false, ignoreEncryption: true });
-  // Objetos comprimidos: el ObjStm se parsea en el contexto nuevo (así resuelven sus referencias ahí) y se restauran los
-  // objetos de ese stream cuya entrada efectiva está en otro lado.
-  for (const stream of new Set(differs.flatMap(({ entry }) => (entry.kind === "c" ? [entry.stream] : [])))) {
-    const loc = effective.get(stream) as Extract<XrefEntry, { kind: "n" }>;
-    const refs = (await objStmContext(stream)).enumerateIndirectObjects().map(([ref]) => ref);
-    const before = refs.map((ref) => doc.context.lookup(ref));
-    const raw = objectAt(pdf, loc.offset, doc.context, stream).obj as PDFRawStream;
-    await PDFObjectStreamParser.forStream(raw).parseIntoContext();
-    refs.forEach((ref, i) => {
-      const e = effective.get(ref.objectNumber);
-      if (e?.kind === "c" && e.stream === stream) return;
-      if (before[i] === undefined) doc.context.delete(ref);
-      else doc.context.assign(ref, before[i]!);
-    });
-  }
   for (const { ref, obj, entry } of differs) {
-    if (obj === null) doc.context.delete(ref);
-    else if (entry.kind === "n") doc.context.assign(ref, objectAt(pdf, entry.offset, doc.context, entry.num).obj);
+    if (obj === null) {
+      doc.context.delete(ref);
+      continue;
+    }
+    const r = view.read(entry, doc.context);
+    if (r.status !== "ok") throw new XrefUndeterminable("objeto que no se puede volver a leer");
+    doc.context.assign(ref, r.obj);
   }
   // El catálogo y el árbol de páginas se toman de nuevo del contexto corregido.
   const Doc = PDFDocument as unknown as new (ctx: PDFContext, ignoreEncryption: boolean, updateMetadata: boolean) => PDFDocument;
   return new Doc(doc.context, true, false);
+}
+
+/** ¿El lector llega, por el xref, a un catálogo con su árbol de páginas? (XRef.parse: si no, reconstruye el índice.) */
+function catalogReadable(view: ViewerObjects, entries: Map<number, XrefEntry>, root: PDFObject | undefined): boolean {
+  const scratch = PDFContext.create();
+  const dictOf = (o: PDFObject | undefined): PDFDict | null => {
+    if (o instanceof PDFDict) return o;
+    if (!(o instanceof PDFRef)) return null;
+    const e = entries.get(o.objectNumber);
+    if (e?.kind === "n" && e.gen !== o.generationNumber) return null;
+    const r = view.read(e, scratch);
+    return r.status === "ok" && r.obj instanceof PDFDict ? r.obj : null;
+  };
+  const catalog = dictOf(root);
+  return !!catalog && !!dictOf(catalog.get(PDFName.of("Pages")));
 }
 
 /** Serialización de pdf-lib de un objeto (las referencias quedan como "n g R"). */

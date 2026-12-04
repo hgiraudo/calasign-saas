@@ -77,6 +77,34 @@ describe("motivo de revocación (CRLReason)", () => {
   });
 });
 
+// Auditoría F2-45 (D-14): asn1js corta en 10.000 nodos y una CRL usa unos siete por entrada; con 1.500 revocados la
+// CRL ya no se podía leer y el certificado quedaba «sin comprobar» aunque estuviera revocado.
+describe("CRL grande (miles de entradas)", () => {
+  it("se lee: encuentra el revocado entre 5.000 entradas y da por bueno al que no está", async () => {
+    const extra = Array.from({ length: 5000 }, (_, i) => (0x100000 + i).toString(16).padStart(16, "0"));
+    for (const s of extra) pki.revoked.add(s);
+    try {
+      revokeTsa(new Date(Date.now() - DAY), 4);
+      const tsa = parseCert(pki.tsa.certDer);
+      const seal = parseCert(pki.seal.certDer);
+      const issuer = parseCert(pki.intermediate.certDer);
+      const crl = await fetchCrl(tsa);
+      expect(crl).not.toBeNull();
+      expect(crl!.length).toBeGreaterThan(100_000);
+      expect(await statusFromCrl(crl!, tsa, issuer)).toMatchObject({ status: "revoked", source: "crl", reason: 4 });
+      expect(await statusFromCrl(crl!, seal, issuer)).toMatchObject({ status: "good", source: "crl" });
+      // La firma de la CRL se sigue comprobando sobre todas sus entradas: con un byte cambiado en una, no vale.
+      const tampered = new Uint8Array(crl!);
+      tampered[Math.floor(tampered.length / 2)] ^= 1;
+      expect(await statusFromCrl(tampered, seal, issuer)).toBeNull();
+      // Y no la firma cualquiera: con otro emisor tampoco.
+      expect(await statusFromCrl(crl!, seal, parseCert(pki.root.certDer))).toBeNull();
+    } finally {
+      for (const s of extra) pki.revoked.delete(s);
+    }
+  }, 60_000);
+});
+
 describe("sello de tiempo de una TSA revocada", () => {
   const anchors = () => ({ trustAnchors: [pki.root.certDer], online: true });
 

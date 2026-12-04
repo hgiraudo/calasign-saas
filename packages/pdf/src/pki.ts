@@ -3,6 +3,7 @@
 import { createHash, webcrypto } from "node:crypto";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
+import { parseCrl, type ParsedCrl } from "./crl";
 
 pkijs.setEngine("node", new pkijs.CryptoEngine({ name: "node", crypto: webcrypto as unknown as Crypto }));
 
@@ -222,7 +223,7 @@ export async function fetchCrl(cert: pkijs.Certificate, fetcher: Fetcher = fetch
           ),
         );
       }
-      pkijs.CertificateRevocationList.fromBER(toAB(der));
+      parseCrl(der);
       return der;
     } catch {
       // probar el siguiente
@@ -433,14 +434,15 @@ async function verifyWithIssuerKey(basic: pkijs.BasicOCSPResponse, issuer: pkijs
  * CRL parseadas y firmas ya verificadas, por objeto (el validador público recorre las mismas CRL del DSS para cada
  * certificado de cada firma: parsearlas y verificarlas cada vez permitía colgar la API con un PDF armado).
  */
-const crlParsed = new WeakMap<Uint8Array, pkijs.CertificateRevocationList | null>();
-const crlVerified = new WeakMap<pkijs.CertificateRevocationList, Map<string, boolean>>();
+const crlParsed = new WeakMap<Uint8Array, ParsedCrl | null>();
+const crlVerified = new WeakMap<ParsedCrl, Map<string, boolean>>();
 
-function parseCrlCached(der: Uint8Array): pkijs.CertificateRevocationList | null {
+function parseCrlCached(der: Uint8Array): ParsedCrl | null {
   if (crlParsed.has(der)) return crlParsed.get(der)!;
-  let crl: pkijs.CertificateRevocationList | null = null;
+  let crl: ParsedCrl | null = null;
   try {
-    crl = pkijs.CertificateRevocationList.fromBER(toAB(der));
+    // Lector propio (crl.ts): la lista de revocados no pasa por asn1js, que corta en 10.000 nodos.
+    crl = parseCrl(der);
   } catch {
     crl = null;
   }
@@ -455,24 +457,20 @@ export async function statusFromCrl(
   at?: Date,
 ): Promise<RevocationResult | null> {
   try {
-    const crl = parseCrlCached(crlDer);
-    if (!crl) return null;
+    const parsed = parseCrlCached(crlDer);
+    if (!parsed) return null;
+    const crl = parsed.crl;
     if (!crl.issuer.isEqual(issuer.subject)) return null;
-    let byIssuer = crlVerified.get(crl);
-    if (!byIssuer) crlVerified.set(crl, (byIssuer = new Map()));
+    let byIssuer = crlVerified.get(parsed);
+    if (!byIssuer) crlVerified.set(parsed, (byIssuer = new Map()));
     // Por la huella del emisor (certificado completo, con su clave): con solo el serial, una intermedia falsa con el mismo
     // nombre y serial dejaba "verificada" una CRL falsa para el emisor real y ocultaba una revocación.
     const key = fingerprint(certDer(issuer));
     if (!byIssuer.has(key)) byIssuer.set(key, await crl.verify({ issuerCertificate: issuer }).catch(() => false));
     if (!byIssuer.get(key)) return null;
     const serial = serialHex(cert);
-    const hit = (crl.revokedCertificates ?? []).find((r) => Buffer.from(r.userCertificate.valueBlock.valueHexView).toString("hex") === serial);
-    if (hit) {
-      // reasonCode (2.5.29.21) de la entrada, si lo trae.
-      const rc = hit.crlEntryExtensions?.extensions.find((e) => e.extnID === "2.5.29.21");
-      const reason = rc ? enumeratedValue(rc.extnValue.valueBlock.valueHexView) : null;
-      return { status: "revoked", source: "crl", revokedAt: hit.revocationDate.value.toISOString(), reason };
-    }
+    const hit = parsed.find(serial);
+    if (hit) return { status: "revoked", source: "crl", revokedAt: hit.revokedAt, reason: hit.reason };
     if (at && !goodCovers(crl.thisUpdate.value, crl.nextUpdate?.value, at)) return null;
     return { status: "good", source: "crl" };
   } catch {

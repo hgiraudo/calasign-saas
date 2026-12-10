@@ -51,6 +51,22 @@ case "${1:-}" in
 esac
 
 mkdir -p "$ESTADO"
+# Una corrida a la vez. El 9-Dic-2026 la máquina arrancó a las 22:17 y, por Persistent=true, el mantenimiento lanzó
+# esta corrida a mano (el servicio del timer todavía esperaba su RandomizedDelaySec) y el timer otra a las 22:20: la
+# segunda vació el TMPDIR de la primera (vitest de la API, 137 archivos en rojo por ENOENT en el caché de Vite) y le
+# hizo `checkout --force` al worktree en plena corrida. El candado va junto al TMPDIR, que es por usuario y no por
+# checkout. La que llega segunda espera a que termine la otra (que escribe ultimo.txt) y sale sin correr: así el
+# mantenimiento lee el resultado de hoy y no el de la última noche. Antes del trap de abajo: si systemd la corta
+# mientras espera, no marca en rojo una corrida ajena. El subshell cierra el descriptor (9>&-), para que un proceso que
+# quede vivo después del QA no retenga el candado.
+CANDADO="/var/tmp/calasign-qa-nocturno-$(id -u).lock"
+exec 9>"$CANDADO"
+if ! flock -n 9; then
+  echo "Ya hay un QA nocturno corriendo (candado $CANDADO): se espera a que termine y no se lanza otro."
+  flock -w 14400 9 || echo "✗ la otra corrida no terminó en 4 h"
+  cat "$ESTADO/ultimo.txt" 2>/dev/null
+  exit 0
+fi
 LOG="$ESTADO/$(date +%Y%m%d-%H%M%S).log"
 avisar() {
   # Sin sesión gráfica notify-send falla: el estado queda igual en ultimo.txt y en systemctl.
@@ -96,7 +112,7 @@ trap cortado TERM INT
   echo; paso 60m ./scripts/dast.sh || rc=1
   if [ -n "${DAST_REMOTO-https://dev.calasign.com}" ]; then echo; paso 25m ./scripts/dast.sh --remoto "${DAST_REMOTO-https://dev.calasign.com}" || rc=1; fi
   exit $rc
-) >"$LOG" 2>&1
+) 9>&- >"$LOG" 2>&1
 RC=$?
 
 COMMIT="$(git -C "$WT" log -1 --format='%h' 2>/dev/null)"

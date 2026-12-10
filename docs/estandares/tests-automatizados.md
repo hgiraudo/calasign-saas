@@ -181,6 +181,8 @@ máquina):
   `gs` de Ubuntu) sólo deja a Ghostscript crear temporales en `/tmp` y `/var/tmp`, y bajo el repo Node encuentra el
   `package.json` raíz (`"type": "module"`) y los conectores que `integrations/test` genera en el temporal ya no se
   cargan con `require`.
+- Una corrida a la vez (`flock`, desde el 9-Dic-2026): si el timer y el mantenimiento la lanzan juntos, la segunda
+  espera a la primera y sale sin correr.
 - Resultado en `var/qa-nocturno/ultimo.txt` y el log de cada noche al lado (quedan 14). En rojo, aviso de escritorio.
 - Sin `linger` el timer corre sólo con la sesión abierta; `Persistent=true` recupera la corrida perdida al volver
   (`sudo loginctl enable-linger $USER` lo hace correr con la sesión cerrada).
@@ -205,6 +207,18 @@ servidores muertos (como `test-support/global-tmp.ts`), Playwright lo apaga con 
 nocturno usa su propio `TMPDIR`, cada paso tiene techo y `qa.sh` avisa si el temporal tiene menos de 3 GB libres.
 **Un test que crea una carpeta temporal tiene que borrarla también cuando lo matan** (PID en el nombre y barrido al
 arrancar), no sólo en el `exit`.
+
+Y el 9-Dic-2026, con dos corridas a la vez sobre el mismo `main` (`a4fc14b`, que había pasado el día anterior en la
+sesión). La máquina arrancó a las 22:17 tras cuatro noches apagada y, por `Persistent=true`, se dispararon juntos el
+mantenimiento y el timer del QA: el mantenimiento vio el servicio inactivo (el timer todavía esperaba su
+`RandomizedDelaySec`) y lanzó `qa-nocturno.sh` a mano; tres minutos después lo lanzó el timer. La segunda vació el
+`TMPDIR` compartido y vitest de la API de la primera dio 137 archivos en rojo por `ENOENT` en el caché de Vite (y le
+hizo `checkout --force` al worktree). Además, los dos DAST terminaron sin informe: ZAP con `-port 0` no elige un
+puerto libre, toma el 8080 de su configuración, y ahí había un ZAP de otro proyecto. Arreglos: `qa-nocturno.sh` toma
+un candado (`flock` en `/var/tmp/calasign-qa-nocturno-<uid>.lock`) y la corrida que llega segunda espera a la otra y
+sale sin correr; `dast.sh` le pasa a ZAP un puerto libre (`ZAP_PORT`). **Un recurso compartido por usuario (un
+temporal, un puerto, un worktree) necesita candado o un valor libre elegido en el momento**, no la suposición de que
+nadie más lo usa a esa hora.
 
 
 ### 4.5 Mantenimiento diario

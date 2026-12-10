@@ -96,8 +96,8 @@ importers:
         specifier: 5.12.7
         version: 5.12.7
       node-forge:
-        specifier: 1.4.3
-        version: 1.4.3
+        specifier: 1.4.4
+        version: 1.4.4
       nodemailer:
         specifier: 10.1.7
         version: 10.1.7
@@ -206,8 +206,8 @@ importers:
   packages/firmador:
     dependencies:
       node-forge:
-        specifier: 1.4.3
-        version: 1.4.3
+        specifier: 1.4.4
+        version: 1.4.4
       pdf-lib:
         specifier: ^1.17.1
         version: 1.17.1
@@ -2643,8 +2643,8 @@ packages:
     resolution: {integrity: sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg==}
     engines: {node: '>=18'}
 
-  node-forge@1.4.3:
-    resolution: {integrity: sha512-P6wzfh6t70avmV8FrVEAd/36sOPJQ+hkaJVX1Laap9J/77m7M0eyozDvc8SwnDf4P7MP94gwbAAo0rg3YVXT+g==}
+  node-forge@1.4.4:
+    resolution: {integrity: sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==}
     engines: {node: '>= 6.13.0'}
 
   node-releases@2.0.59:
@@ -5886,7 +5886,7 @@ snapshots:
     dependencies:
       content-type: 2.1.0
 
-  node-forge@1.4.3: {}
+  node-forge@1.4.4: {}
 
   node-releases@2.0.59: {}
 

@@ -12,7 +12,7 @@
 # Informes en var/dast/<corrida>/ (zap.html para leer, zap.json, testssl.json). Lo corre el QA nocturno.
 #
 # Requisitos (sin Docker): Java 17+ y ZAP en ~/opt/ZAP_<versión> (o ZAP_HOME), testssl.sh en el PATH para --remoto.
-# Variables: DAST_PORT (4196), ZAP_HOME, DAST_MAX_MIN (40: tope del escaneo activo), ZAP_XMX (1g).
+# Variables: DAST_PORT (4196), ZAP_HOME, DAST_MAX_MIN (40: tope del escaneo activo), ZAP_XMX (1g), ZAP_PORT (el proxy de ZAP; por defecto uno libre).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
@@ -156,8 +156,11 @@ EOF
 } >"$PLAN"
 
 echo "▶ ZAP ($MODE) contra $TARGET — informe en $RUN/zap.html"
-# -dir propio: no toca ~/.ZAP ni choca con otra instancia. Puerto 0: ZAP elige uno libre para su proxy.
-"$JAVA" "-Xmx${ZAP_XMX:-1g}" -jar "$ZAP_JAR" -cmd -dir "$RUN_ABS/zap-home" -port 0 -nostdout \
+# -dir propio: no toca ~/.ZAP. El puerto del proxy, uno libre elegido acá: con `-port 0` ZAP 2.17 no elige uno, se
+# queda con el 8080 de la configuración por defecto, y si otra instancia (de otro proyecto) lo tiene, termina con
+# «Address already in use» sin informe (así quedaron en rojo los dos DAST del 9-Dic-2026).
+ZAP_PORT="${ZAP_PORT:-$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')}"
+"$JAVA" "-Xmx${ZAP_XMX:-1g}" -jar "$ZAP_JAR" -cmd -dir "$RUN_ABS/zap-home" -port "$ZAP_PORT" -nostdout \
   -config api.disablekey=true -autorun "$ROOT/$PLAN" >"$RUN/zap.log" 2>&1
 zap_rc=$?
 stop_api

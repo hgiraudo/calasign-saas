@@ -220,9 +220,10 @@ export async function signatureHandoffRoutes(app: FastifyInstance, s: Services) 
         Number(c?.g ?? 0) >= config.otp.maxPerDestinationGlobalHour
       )
         throw new AppError(429, "handoff_destination_limit", "Se mandaron demasiados mensajes a ese destino: copiá el link o probá más tarde");
-      // Y por organización y hora, el mismo tope que los códigos OTP: los de arriba son por firmante y por destino, y
-      // con muchos sobres y destinatarios una organización mandaba mensajes (con costo) a teléfonos distintos sin límite.
-      if (Number(c?.th ?? 0) >= config.otp.maxPerTenantHour) {
+      // Y por organización y hora, con un tope propio más bajo que el de los OTP (D-17): los de arriba son por firmante y
+      // por destino, y con muchos sobres y destinatarios una organización mandaba mensajes (con costo) a teléfonos
+      // distintos, elegidos por quien tiene el link, sin límite.
+      if (Number(c?.th ?? 0) >= config.signatureHandoff.maxPerTenantHour) {
         req.log.warn({ tenantId: e.tenant_id }, "pase de firma: la organización llegó a su tope de mensajes por hora");
         throw new AppError(
           429,

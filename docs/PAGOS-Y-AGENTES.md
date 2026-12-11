@@ -140,6 +140,9 @@ Precios mensuales por moneda en `packages/shared/src/billing.ts` (`PLAN_PRICES`;
   `OTP_MAX_PER_DESTINATION_HOUR`, `OTP_MAX_PER_DESTINATION_DAY`), 100 por hora al mismo destino sumando todas las
   organizaciones (anti-abuso: `OTP_MAX_PER_DESTINATION_GLOBAL_HOUR`) y 1000 por hora por organización
   (`OTP_MAX_PER_TENANT_HOUR`) → `429 otp_destination_limit` / `otp_tenant_limit`.
+- **Pase de firma al celular por SMS o WhatsApp**: los mismos topes por destino que los códigos OTP y uno propio por
+  organización, 100 mensajes por hora (`HANDOFF_MAX_PER_TENANT_HOUR`) → `429 handoff_destination_limit` /
+  `handoff_send_limit`.
 - **Plan por defecto** (organizaciones sin suscripción): `BILLING_DEFAULT_PLAN`; si no se define, `free` en producción y
   `enterprise` fuera de producción (las pruebas no chocan con límites). Las organizaciones existentes al migrar quedaron en Business.
 - **Mes de cupo**: del día 1 a las 00:00 **UTC** (no en la zona de la organización): en UTC-3 el cupo se renueva el

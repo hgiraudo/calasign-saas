@@ -302,20 +302,50 @@ describe("firma dibujada en el celular (pase de firma)", () => {
 
   it("tope por organización y hora (auditoría F2-79): con muchos firmantes y teléfonos distintos, la organización no manda sin límite", async () => {
     const { config } = await import("../src/config");
-    const otp = config.otp as { maxPerTenantHour: number };
-    const prev = otp.maxPerTenantHour;
+    const handoff = config.signatureHandoff as { maxPerTenantHour: number };
+    const prev = handoff.maxPerTenantHour;
     try {
       const first = await setup();
       expect((await signing(first.token, "/signature-handoffs", "POST", { channel: "sms", phone: "+5491177770001" })).statusCode).toBe(201);
       // El tope queda en lo que la organización ya mandó en la última hora: el siguiente, de otro firmante a otro teléfono, no sale.
       const sent = await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM signature_handoff_sends WHERE tenant_id = $1`, [tenant]);
-      otp.maxPerTenantHour = sent!.n;
+      handoff.maxPerTenantHour = sent!.n;
       const next = await setup();
       const r = await signing(next.token, "/signature-handoffs", "POST", { channel: "sms", phone: "+5491177770002" });
       expect(r.statusCode).toBe(429);
       expect(r.json().error.code).toBe("handoff_send_limit");
     } finally {
-      otp.maxPerTenantHour = prev;
+      handoff.maxPerTenantHour = prev;
+    }
+  });
+
+  it("el tope por organización del pase de firma es propio, 100 por hora, más bajo que el de los códigos OTP (D-17)", async () => {
+    const { config } = await import("../src/config");
+    expect(config.signatureHandoff.maxPerTenantHour).toBe(100);
+    expect(config.signatureHandoff.maxPerTenantHour).toBeLessThan(config.otp.maxPerTenantHour);
+    const first = await setup();
+    expect((await signing(first.token, "/signature-handoffs", "POST", { channel: "sms", phone: "+5491166660000" })).statusCode).toBe(201);
+    const row = await db.one<{ handoff_id: string; recipient_id: string }>(
+      `SELECT handoff_id, recipient_id FROM signature_handoff_sends WHERE tenant_id = $1 AND destination = '+5491166660000'`,
+      [tenant],
+    );
+    try {
+      // La organización ya mandó en la última hora lo que permite el tope, cada mensaje a un teléfono distinto.
+      const sent = await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM signature_handoff_sends WHERE tenant_id = $1`, [tenant]);
+      for (let i = sent!.n; i < 100; i++)
+        await db.query(
+          `INSERT INTO signature_handoff_sends (id, tenant_id, handoff_id, recipient_id, channel, destination, created_at)
+           VALUES (gen_random_uuid(), $1, $2, $3, 'sms', $4, now() - interval '30 minutes')`,
+          [tenant, row!.handoff_id, row!.recipient_id, `+549116661${String(i).padStart(4, "0")}`],
+        );
+      // El siguiente, de otro firmante y a otro teléfono, no sale (con el tope de los OTP, 1000, salía).
+      const next = await setup();
+      const r = await signing(next.token, "/signature-handoffs", "POST", { channel: "sms", phone: "+5491166669999" });
+      expect(r.statusCode).toBe(429);
+      expect(r.json().error.code).toBe("handoff_send_limit");
+    } finally {
+      // Los tests que siguen mandan desde la misma organización.
+      await db.query(`DELETE FROM signature_handoff_sends WHERE tenant_id = $1 AND destination LIKE '+549116661%'`, [tenant]);
     }
   });
 

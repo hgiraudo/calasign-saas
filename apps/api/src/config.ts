@@ -356,6 +356,13 @@ export const config = {
     maxPerDestinationGlobalHour: Number(env.OTP_MAX_PER_DESTINATION_GLOBAL_HOUR ?? 100),
     maxPerTenantHour: Number(env.OTP_MAX_PER_TENANT_HOUR ?? 1000),
   },
+  /**
+   * Pase de firma al celular por SMS o WhatsApp: tope propio por organización y hora, más bajo que el de los códigos
+   * OTP porque el teléfono lo elige quien tiene el link (auditoría F2-79, D-17). Los topes por destino son los de `otp`.
+   */
+  signatureHandoff: {
+    maxPerTenantHour: Number(env.HANDOFF_MAX_PER_TENANT_HOUR ?? 100),
+  },
   /** Planes, cobros y servidor MCP (Fase 6). */
   billing: {
     /** Plan de las organizaciones sin suscripción. En producción "free"; fuera de producción "enterprise" (pruebas sin límites). */

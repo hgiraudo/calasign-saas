@@ -6,6 +6,9 @@
 	# El socket es del usuario caddy (0660, grupo caddy) dentro de /run/caddy (0750, RuntimeDirectory del drop-in
 	# caddy.service.d/calasign.conf): el usuario calasign no lo puede abrir. Root (deploy, `systemctl reload caddy`) sí.
 	admin unix//run/caddy/admin.sock|0660
+	# Opciones globales de otros sitios del host (p. ej. on_demand_tls de Declara), fuera de esta plantilla para
+	# que el deploy no las pise. Sin archivos en /etc/caddy/global.d el import no hace nada.
+	import /etc/caddy/global.d/*.caddy
 }
 
 __DOMAIN__ {

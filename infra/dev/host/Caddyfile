@@ -30,3 +30,7 @@ __DOMAIN__ {
 		}
 	}
 }
+
+# Sitios adicionales del host que no son de CalaSign (p. ej. Declara, declara.com.ar): cada uno en su archivo en
+# /etc/caddy/sites.d/, fuera de esta plantilla, para que el deploy no los pise. Sin archivos, el import no hace nada.
+import /etc/caddy/sites.d/*.caddy

@@ -28,11 +28,11 @@ import {
 } from "@calasign/shared";
 import { config } from "../config";
 import type { Db } from "../infra/db";
-import { AppError, badRequest, notFound } from "../lib/errors";
+import { AppError, badRequest, notFound, unauthorized } from "../lib/errors";
 import { iso, randomToken, sha256Hex, uuidv7 } from "../lib/util";
 import { hasPerm } from "./access";
 import { auditFromRequest } from "./audit";
-import { authenticate, sessionCookieToken, type AuthContext, type Services } from "./context";
+import { authenticate, sessionAliveSql, sessionCookieToken, type AuthContext, type Services } from "./context";
 import {
   CODE_PREFIX,
   CODE_TTL_SEC,
@@ -44,6 +44,7 @@ import {
   ssoFamilyDeadline,
 } from "./oauth-tokens";
 import { actingPerson } from "./member-access";
+import { lockOAuthGrants } from "./oauth-locks";
 
 // ───────────────────────────── Utilidades ─────────────────────────────
 
@@ -125,6 +126,7 @@ function refreshAllowed(c: { registration?: string | null; grant_types: string[]
   return c.registration !== "dynamic" || c.grant_types.includes("refresh_token");
 }
 
+/** Revoca la familia entera. Quien llama tiene el candado de la familia (lockOAuthGrants, F2-16). */
 async function revokeFamily(db: Db, familyId: string) {
   await db.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL`, [familyId]);
 }
@@ -529,18 +531,28 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
           // Una app registrada dinámicamente nunca: no es de ninguna organización (y el CHECK de la tabla lo asegura).
           if (c.registration === "dynamic" || !c.tenant_id || !c.grant_types.includes("client_credentials") || !c.service_api_key_id)
             throw new OAuthError(400, "unauthorized_client", "La aplicación no admite client_credentials");
-          const requested = parseScopes(body.scope).filter((x) => x !== "offline_access");
-          const allowed = (c.scopes as string[]).filter((x) => x !== "offline_access");
-          const scopes = requested.length ? requested : allowed;
-          const bad = scopes.filter((x) => !allowed.includes(x));
-          if (bad.length) throw new OAuthError(400, "invalid_scope", `Scopes no permitidos: ${bad.join(", ")}`);
-          const tok = await issueTokens(s.db, {
-            clientId: c.id,
-            tenantId: c.tenant_id,
-            userId: null,
-            serviceApiKeyId: c.service_api_key_id,
-            scopes,
-            withRefresh: false,
+          const tok = await s.db.tx(async (t) => {
+            // Con el candado de la app (F2-16), la app se relee: si mientras tanto la revocaron, le quitaron scopes o
+            // le cambiaron el secreto (baja de quien la creó), no se emite con lo que valía antes.
+            await lockOAuthGrants(t, { tenantId: c.tenant_id, clientIds: [c.id] }, "issue");
+            const now = await t.one<{ scopes: string[]; secret_hash: string | null; revoked_at: string | null }>(
+              `SELECT scopes, secret_hash, revoked_at FROM oauth_clients WHERE id = $1`,
+              [c.id],
+            );
+            if (!now || now.revoked_at || now.secret_hash !== c.secret_hash) throw new OAuthError(401, "invalid_client", "Cliente desconocido");
+            const requested = parseScopes(body.scope).filter((x) => x !== "offline_access");
+            const allowed = (now.scopes as string[]).filter((x) => x !== "offline_access");
+            const scopes = requested.length ? requested : allowed;
+            const bad = scopes.filter((x) => !allowed.includes(x));
+            if (bad.length) throw new OAuthError(400, "invalid_scope", `Scopes no permitidos: ${bad.join(", ")}`);
+            return issueTokens(t, {
+              clientId: c.id,
+              tenantId: c.tenant_id,
+              userId: null,
+              serviceApiKeyId: c.service_api_key_id,
+              scopes,
+              withRefresh: false,
+            });
           });
           return reply.header("cache-control", "no-store").send(tok);
         }
@@ -552,11 +564,30 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
           if (!/^[A-Za-z0-9._~-]{43,128}$/.test(body.code_verifier)) throw new OAuthError(400, "invalid_request", "code_verifier inválido");
           const codeHash = sha256Hex(body.code);
           const result = await s.db.tx(async (t) => {
+            // Candados de emisión (F2-16) antes de bloquear el código: una revocación en curso termina primero (y el
+            // código ya aparece usado), o espera a que este canje confirme y alcanza a los tokens que emitió.
+            const who = await t.one<{ tenant_id: string; user_id: string }>(
+              `SELECT tenant_id, user_id FROM oauth_authorization_codes WHERE code_hash = $1`,
+              [codeHash],
+            );
+            if (who) await lockOAuthGrants(t, { tenantId: who.tenant_id, userId: who.user_id, clientIds: [c.id] }, "issue");
             const code = await t.one<any>(`SELECT * FROM oauth_authorization_codes WHERE code_hash = $1 FOR UPDATE`, [codeHash]);
             if (!code || code.client_id !== c.id) throw new OAuthError(400, "invalid_grant", "Código inválido");
+            // La app, releída con el candado tomado: un PATCH o una revocación que terminó mientras tanto ya cuenta.
+            const cli = await t.one<{ redirect_uris: string[]; scopes: string[]; revoked_at: string | null }>(
+              `SELECT redirect_uris, scopes, revoked_at FROM oauth_clients WHERE id = $1`,
+              [c.id],
+            );
+            if (!cli || cli.revoked_at) throw new OAuthError(401, "invalid_client", "Cliente desconocido");
             if (code.used_at) {
-              // Reutilización de un código: se revocan los tokens emitidos con él (RFC 6749 §4.1.2).
+              // Reutilización de un código: se revocan los tokens emitidos con él (RFC 6749 §4.1.2), con el candado de
+              // su familia (un canje de refresh de esa familia en curso termina antes y también queda revocado).
               // Se devuelve una marca (no se lanza) para que la revocación quede confirmada.
+              const fams = await t.query<{ family_id: string }>(
+                `SELECT DISTINCT family_id FROM oauth_tokens WHERE code_hash = $1 ORDER BY family_id`,
+                [codeHash],
+              );
+              for (const f of fams) await lockOAuthGrants(t, { familyId: f.family_id }, "revoke");
               await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE code_hash = $1 AND revoked_at IS NULL`, [codeHash]);
               return "reused" as const;
             }
@@ -566,10 +597,10 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
             // La app puede haber cambiado desde que se emitió el código (vale 10 minutos): si un administrador le quitó
             // scopes o una URI de redirección (p. ej. una comprometida), el PATCH revoca los tokens vigentes, pero un
             // código sin canjear seguía dando tokens con lo quitado.
-            if (!redirectUriAllowed(c.redirect_uris as string[], code.redirect_uri)) {
+            if (!redirectUriAllowed(cli.redirect_uris as string[], code.redirect_uri)) {
               throw new OAuthError(400, "invalid_grant", "La URI de redirección del código ya no está registrada para la aplicación");
             }
-            if ((code.scopes as string[]).some((x) => !(c.scopes as string[]).includes(x))) {
+            if ((code.scopes as string[]).some((x) => !(cli.scopes as string[]).includes(x))) {
               throw new OAuthError(
                 400,
                 "invalid_grant",
@@ -611,9 +642,15 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
           if (!refreshAllowed(c)) throw new OAuthError(400, "unauthorized_client", "La aplicación no admite refresh_token");
           if (!body.refresh_token?.startsWith(REFRESH_PREFIX)) throw new OAuthError(400, "invalid_grant", "refresh_token inválido");
           const result = await s.db.tx(async (t) => {
-            const old = await t.one<any>(`SELECT * FROM oauth_tokens WHERE token_hash = $1 AND kind = 'refresh' FOR UPDATE`, [
-              sha256Hex(body.refresh_token),
-            ]);
+            const hash = sha256Hex(body.refresh_token);
+            // Candados de emisión (F2-16) antes de bloquear el token: una revocación en curso termina primero (y el token
+            // ya aparece revocado), o espera a que este canje confirme y alcanza al par nuevo.
+            const who = await t.one<{ tenant_id: string; user_id: string | null; family_id: string }>(
+              `SELECT tenant_id, user_id, family_id FROM oauth_tokens WHERE token_hash = $1 AND kind = 'refresh'`,
+              [hash],
+            );
+            if (who) await lockOAuthGrants(t, { tenantId: who.tenant_id, userId: who.user_id, clientIds: [c.id], familyId: who.family_id }, "issue");
+            const old = await t.one<any>(`SELECT * FROM oauth_tokens WHERE token_hash = $1 AND kind = 'refresh' FOR UPDATE`, [hash]);
             if (!old || old.client_id !== c.id) throw new OAuthError(400, "invalid_grant", "refresh_token inválido");
             if (old.revoked_at) throw new OAuthError(400, "invalid_grant", "refresh_token revocado");
             if (old.used_at) {
@@ -683,8 +720,14 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
         const t = await s.db.one<any>(`SELECT id, kind, family_id, client_id FROM oauth_tokens WHERE token_hash = $1`, [sha256Hex(body.token)]);
         // RFC 7009: un token desconocido o de otra app responde 200 igual (no se revela nada).
         if (t && t.client_id === c.id) {
-          if (t.kind === "refresh") await revokeFamily(s.db, t.family_id);
-          else await s.db.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, [t.id]);
+          if (t.kind === "refresh") {
+            // Con el candado de la familia (F2-16): un canje de esa familia en curso termina antes y su par nuevo también
+            // queda revocado.
+            await s.db.tx(async (x) => {
+              await lockOAuthGrants(x, { familyId: t.family_id }, "revoke");
+              await revokeFamily(x, t.family_id);
+            });
+          } else await s.db.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, [t.id]);
         }
         return reply.header("cache-control", "no-store").send({});
       } catch (e) {
@@ -793,11 +836,16 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
     }
     // Cómo se autenticó la sesión que autoriza: los tokens lo heredan y valen solo mientras esa sesión valdría
     // (p. ej. con "SSO obligatorio", un token autorizado con contraseña deja de valer).
-    const sess = await s.db.one<any>(`SELECT auth_method, sso_tenant_id, expires_at FROM sessions WHERE token_hash = $1`, [
-      sha256Hex(sessionCookieToken(req) ?? ""),
-    ]);
     const code = CODE_PREFIX + randomToken(32);
     await s.db.tx(async (t) => {
+      // Con los candados de emisión (F2-16), la sesión se relee: si mientras tanto la cerraron (cerrar todas las
+      // sesiones, restablecer la contraseña, activar la 2FA), no queda un código que esa revocación ya no alcanza.
+      await lockOAuthGrants(t, { tenantId: a.tenantId, userId: a.userId, clientIds: [v.client.id] }, "issue");
+      const sess = await t.one<any>(
+        `SELECT s.auth_method, s.sso_tenant_id, s.expires_at FROM sessions s WHERE s.token_hash = $1 AND ${sessionAliveSql("s")}`,
+        [sha256Hex(sessionCookieToken(req) ?? "")],
+      );
+      if (!sess) throw unauthorized();
       await t.query(
         `INSERT INTO oauth_authorization_codes (code_hash, client_id, tenant_id, user_id, redirect_uri, scopes, code_challenge, code_challenge_method, expires_at, auth_method, sso_tenant_id, sso_session_expires_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,'S256', now() + ($8 || ' seconds')::interval, $9, $10, $11)`,
@@ -862,6 +910,9 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
     const c = await s.db.one<any>(`SELECT id, name FROM oauth_clients WHERE client_id = $1`, [req.params.clientId]);
     if (!c) throw notFound("Aplicación");
     const touched = await s.db.tx(async (t) => {
+      // Candado de revocación del usuario (F2-16): un canje en curso de esta persona termina antes, y su par nuevo
+      // también queda revocado.
+      await lockOAuthGrants(t, { userId: a.userId }, "revoke");
       const consents = await t.query(`DELETE FROM oauth_consents WHERE client_id = $1 AND user_id = $2 AND tenant_id = $3 RETURNING 1`, [
         c.id,
         a.userId,
@@ -964,33 +1015,39 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
     if (input.redirectUris) await assertCanTakeOverApp(s.db, a, r, "cambiar las URI de redirección de esta app");
     if (input.redirectUris && r.grant_types.includes("authorization_code") && input.redirectUris.length === 0)
       throw badRequest("invalid_request", "authorization_code requiere al menos una URI de redirección");
-    await s.db.query(
-      `UPDATE oauth_clients SET name = COALESCE($2, name), description = CASE WHEN $3::boolean THEN $4 ELSE description END,
-         redirect_uris = COALESCE($5, redirect_uris), scopes = COALESCE($6, scopes), updated_at = now() WHERE id = $1`,
-      [r.id, input.name ?? null, input.description !== undefined, input.description ?? null, input.redirectUris ?? null, input.scopes ?? null],
-    );
-    if (input.scopes) {
-      // Si se quitan scopes, los tokens vigentes con scopes que ya no corresponden se revocan.
-      await s.db.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE client_id = $1 AND revoked_at IS NULL AND NOT (scopes <@ $2::text[])`, [
-        r.id,
-        input.scopes,
-      ]);
-    }
-    if (input.redirectUris) {
-      // Una URI quitada (p. ej. una comprometida): los tokens emitidos con códigos que se entregaron ahí se revocan.
-      // Antes solo se frenaban los códigos sin canjear; los tokens (y sus refresh tokens) ya emitidos seguían valiendo.
-      const issued = await s.db.query<any>(
-        `SELECT DISTINCT c.code_hash, c.redirect_uri FROM oauth_tokens t JOIN oauth_authorization_codes c ON c.code_hash = t.code_hash
-          WHERE t.client_id = $1 AND t.revoked_at IS NULL`,
-        [r.id],
+    // En una transacción y con el candado de revocación de la app (F2-16): un canje en curso termina antes de que se
+    // revoque lo que ya no corresponde (y lo que emitió también queda alcanzado), y uno que llega después lee la app ya
+    // cambiada.
+    await s.db.tx(async (t) => {
+      if (input.scopes || input.redirectUris) await lockOAuthGrants(t, { clientIds: [r.id] }, "revoke");
+      await t.query(
+        `UPDATE oauth_clients SET name = COALESCE($2, name), description = CASE WHEN $3::boolean THEN $4 ELSE description END,
+           redirect_uris = COALESCE($5, redirect_uris), scopes = COALESCE($6, scopes), updated_at = now() WHERE id = $1`,
+        [r.id, input.name ?? null, input.description !== undefined, input.description ?? null, input.redirectUris ?? null, input.scopes ?? null],
       );
-      const gone = issued.filter((x) => !redirectUriAllowed(input.redirectUris!, x.redirect_uri)).map((x) => x.code_hash as string);
-      if (gone.length)
-        await s.db.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE client_id = $1 AND code_hash = ANY($2) AND revoked_at IS NULL`, [
+      if (input.scopes) {
+        // Si se quitan scopes, los tokens vigentes con scopes que ya no corresponden se revocan.
+        await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE client_id = $1 AND revoked_at IS NULL AND NOT (scopes <@ $2::text[])`, [
           r.id,
-          gone,
+          input.scopes,
         ]);
-    }
+      }
+      if (input.redirectUris) {
+        // Una URI quitada (p. ej. una comprometida): los tokens emitidos con códigos que se entregaron ahí se revocan.
+        // Antes solo se frenaban los códigos sin canjear; los tokens (y sus refresh tokens) ya emitidos seguían valiendo.
+        const issued = await t.query<any>(
+          `SELECT DISTINCT c.code_hash, c.redirect_uri FROM oauth_tokens t JOIN oauth_authorization_codes c ON c.code_hash = t.code_hash
+            WHERE t.client_id = $1 AND t.revoked_at IS NULL`,
+          [r.id],
+        );
+        const gone = issued.filter((x) => !redirectUriAllowed(input.redirectUris!, x.redirect_uri)).map((x) => x.code_hash as string);
+        if (gone.length)
+          await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE client_id = $1 AND code_hash = ANY($2) AND revoked_at IS NULL`, [
+            r.id,
+            gone,
+          ]);
+      }
+    });
     await auditFromRequest(s.db, req, a, "oauth_app.updated", {
       targetType: "oauth_app",
       targetId: r.client_id,
@@ -1021,6 +1078,8 @@ export async function oauthRoutes(app: FastifyInstance, s: Services) {
     const r = await loadOwn(a, req.params.id);
     await assertCanManageServiceApp(s.db, a, r, "revocar una app");
     await s.db.tx(async (t) => {
+      // Candado de revocación de la app (F2-16): un canje en curso termina antes y su token también queda revocado.
+      await lockOAuthGrants(t, { clientIds: [r.id] }, "revoke");
       await t.query(`UPDATE oauth_clients SET revoked_at = COALESCE(revoked_at, now()), updated_at = now() WHERE id = $1`, [r.id]);
       await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE client_id = $1 AND revoked_at IS NULL`, [r.id]);
       if (r.service_api_key_id) await t.query(`UPDATE api_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1`, [r.service_api_key_id]);

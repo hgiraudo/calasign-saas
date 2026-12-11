@@ -14,6 +14,7 @@ import { forgetCredentialHash } from "../lib/ip";
 import { config } from "../config";
 import { cellForSignup, registerTenantCell } from "./data/cells";
 import { authenticate, clearSessionCookie, clientInfo, sessionCookieToken, type Services } from "./context";
+import { lockOAuthGrants } from "./oauth-locks";
 import { assertCanManageApiKey, createTwoFactorChallenge } from "./teams";
 import { clearLoginAttempts, passwordAccepted, takeLoginAttempt } from "./login-attempts";
 import { openPasswordSession } from "./sessions";
@@ -291,6 +292,8 @@ export async function authRoutes(app: FastifyInstance, s: Services) {
       // de apps OAuth que autorizó (con la contraseña robada se podía autorizar una app propia y, con su refresh token,
       // seguir entrando después del cambio) y los desafíos de 2FA pendientes de un login con la contraseña vieja.
       await t.query(`DELETE FROM sessions WHERE user_id = $1`, [row.user_id]);
+      // Con el candado de revocación del usuario (F2-16): un canje en curso termina antes y su par nuevo también cae.
+      await lockOAuthGrants(t, { userId: row.user_id }, "revoke");
       await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [row.user_id]);
       // Y los códigos de autorización todavía sin canjear: canjeados después daban tokens nuevos que esta revocación
       // ya no alcanzaba.

@@ -60,7 +60,10 @@ async function ssoTtlSeconds(db: Db, ssoTenantId: string | null): Promise<number
   return ssoSessionTtlHours(r) * 3600;
 }
 
-/** Emite un access token (y opcionalmente un refresh token de la misma familia). */
+/**
+ * Emite un access token (y opcionalmente un refresh token de la misma familia). Quien llama, dentro de una
+ * transacción con los candados de emisión tomados (lockOAuthGrants, F2-16).
+ */
 export async function issueTokens(
   db: Db,
   t: {

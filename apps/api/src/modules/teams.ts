@@ -40,6 +40,7 @@ import { mailBranding, resolveBrand, senderFor } from "./white-label/brand";
 import { hasPerm } from "./access";
 import { auditFromRequest, recordAudit } from "./audit";
 import { authenticate, clientInfo, sessionAliveSql, sessionCookieToken, type AuthContext, type Services } from "./context";
+import { lockOAuthGrants } from "./oauth-locks";
 import { assertSessionAllowed } from "./identity/sso";
 import { assertInvitationCapacity, tenantPlan } from "./billing/plans";
 import { actingPerson, clearConsoleRemoval, recordConsoleRemoval, revokeMemberAccess } from "./member-access";
@@ -1257,6 +1258,8 @@ export async function teamRoutes(app: FastifyInstance, s: Services) {
         userId,
         cookie ? sha256Hex(cookie) : "",
       ]);
+      // Con el candado de revocación del usuario (F2-16): un canje en curso termina antes y su par nuevo también cae.
+      await lockOAuthGrants(t, { userId }, "revoke");
       await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [userId]);
       await t.query(`UPDATE oauth_authorization_codes SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [userId]);
       await t.query(`DELETE FROM login_challenges WHERE user_id = $1`, [userId]);

@@ -7,6 +7,7 @@ import { SAML, ValidateInResponseTo, type CacheProvider } from "@node-saml/node-
 import { SsoDiscoverInput, SsoSettingsInput, type SsoDiscoverResponse, type SsoSettings } from "@calasign/shared";
 import { config } from "../../config";
 import type { Db } from "../../infra/db";
+import { lockOAuthGrants } from "../oauth-locks";
 import { AppError, badRequest, forbidden } from "../../lib/errors";
 import { redactUrl } from "../../lib/redact";
 import { decrypt, encrypt, isEmailShaped, randomToken, sha256Hex, uuidv7 } from "../../lib/util";
@@ -723,6 +724,8 @@ export async function ssoRoutes(app: FastifyInstance, s: Services) {
           );
       if (cur?.enabled && (!input.enabled || idpChanged)) {
         await t.query(`DELETE FROM sessions WHERE auth_method = 'sso' AND sso_tenant_id = $1`, [a.tenantId]);
+        // Con el candado de revocación de la organización (F2-16): un canje en curso termina antes y su par nuevo cae.
+        await lockOAuthGrants(t, { tenantId: a.tenantId }, "revoke");
         await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE tenant_id = $1 AND auth_method = 'sso' AND revoked_at IS NULL`, [a.tenantId]);
         await t.query(`UPDATE oauth_authorization_codes SET used_at = now() WHERE tenant_id = $1 AND auth_method = 'sso' AND used_at IS NULL`, [
           a.tenantId,

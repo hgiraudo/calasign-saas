@@ -1,4 +1,5 @@
 import type { Db } from "../infra/db";
+import { lockOAuthGrants } from "./oauth-locks";
 import { enqueue } from "../infra/queue";
 import { randomToken, sha256Hex } from "../lib/util";
 import { recordAudit } from "./audit";
@@ -69,6 +70,8 @@ export async function revokeMemberAccess(t: Db, tenantId: string, userId: string
     [tenantId, userId],
   );
   if (removal) {
+    // Con el candado de revocación del usuario (F2-16): un canje en curso termina antes y su par nuevo también cae.
+    await lockOAuthGrants(t, { userId }, "revoke");
     await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL`, [tenantId, userId]);
     await t.query(
       `UPDATE invitations SET revoked_at = now()
@@ -89,6 +92,9 @@ export async function revokeMemberAccess(t: Db, tenantId: string, userId: string
     [tenantId, userId, sha256Hex(`unusable:${randomToken(32)}`)],
   );
   if (apps.length) {
+    // Candado de revocación de esas apps (F2-16), después del del usuario (el orden de lockOAuthGrants): un
+    // client_credentials en curso termina antes y su token también cae; uno que llega después ve el secreto cambiado.
+    await lockOAuthGrants(t, { clientIds: apps.map((a) => a.id) }, "revoke");
     await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE client_id = ANY($1::uuid[]) AND revoked_at IS NULL`, [apps.map((a) => a.id)]);
   }
   // Si era el último token SCIM activo, las bajas del IdP dejan de bloquear el JIT (ver releaseScimJitBlocks).

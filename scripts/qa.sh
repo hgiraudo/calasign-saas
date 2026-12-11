@@ -14,6 +14,7 @@
 #   QA_TSA=1         la API efímera usa la TSA por defecto (red); sin esto, TSA_URL vacío (sello sin red, determinístico)
 #   QA_KEEP=1        conserva var/qa/<corrida>/ (logs y datos de la e2e) aunque todo pase
 #   QA_TIMEOUT_VITEST_API=25m  techo de vitest en apps/api (sale con 124 si un test se cuelga; el nocturno lo pone)
+#   CALASIGN_PG_REAL=0  deja saltear los tests contra un Postgres real si no hay binarios (por defecto, falla)
 #
 # El completo y --e2e en verde sobre un árbol sin cambios dejan una marca por commit (en el directorio común de git:
 # la ven todos los worktrees, también el del QA nocturno). deploy-dev.sh la usa para no repetir el QA de ese commit.
@@ -125,7 +126,9 @@ unit_tests() {
   # (workers incluidos), pero lo saca del grupo de la terminal: a mano el Ctrl-C no le llegaría, por eso no va siempre.
   local techo=()
   [ -n "${QA_TIMEOUT_VITEST_API:-}" ] && techo=(timeout -k 30s "$QA_TIMEOUT_VITEST_API")
-  run "vitest api" apps/api "${techo[@]}" ./node_modules/.bin/vitest run --reporter=dot "${workers[@]}"
+  # CALASIGN_PG_REAL=1: los tests de carreras contra un Postgres real (test-support/pg-real.ts) fallan en vez de
+  # saltearse si no hay binarios de Postgres (sudo apt install postgresql). CALASIGN_PG_REAL=0 los deja saltear.
+  run "vitest api" apps/api env CALASIGN_PG_REAL="${CALASIGN_PG_REAL:-1}" "${techo[@]}" ./node_modules/.bin/vitest run --reporter=dot "${workers[@]}"
   echo "▶ integraciones y SDKs"
   run "integrations test" integrations sh -c 'node test/run.mjs && node test/connectors.mjs && node test/google-workspace.mjs'
   # -I: modo aislado (no carga módulos del directorio actual); sin URL corre sólo las pruebas sin red.

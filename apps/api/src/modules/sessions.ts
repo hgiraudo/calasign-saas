@@ -15,6 +15,7 @@ import {
   setSessionCookie,
   type Services,
 } from "./context";
+import { lockOAuthGrants } from "./oauth-locks";
 import { requireUserSession } from "./oauth-tokens";
 import { clearLoginAttempts, takeLoginAttempt } from "./login-attempts";
 import { recordAudit } from "./audit";
@@ -134,6 +135,8 @@ export async function closeAllSessions(db: Db, userId: string, tenantId: string 
   return db.tx(async (t) => {
     const p = [userId, tenantId];
     const inScope = `user_id = $1 AND ($2::uuid IS NULL OR tenant_id = $2::uuid)`;
+    // Candado de revocación del usuario (F2-16): un canje en curso termina antes y lo que emitió también queda revocado.
+    await lockOAuthGrants(t, { userId }, "revoke");
     const closed = await t.query(`DELETE FROM sessions WHERE ${inScope} RETURNING user_id`, p);
     await t.query(`UPDATE oauth_tokens SET revoked_at = now() WHERE ${inScope} AND revoked_at IS NULL`, p);
     await t.query(`UPDATE oauth_authorization_codes SET used_at = now() WHERE ${inScope} AND used_at IS NULL`, p);

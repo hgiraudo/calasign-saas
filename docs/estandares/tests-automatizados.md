@@ -51,7 +51,7 @@ Buscá tu fila **antes** de escribir el test.
 | Firma XML (DGII, DIAN, SUNAT) | Unit en `packages/xades/test/` con el perfil del país | — |
 | Una migración | Que `qa.sh` la aplique desde cero (lo hace cada test de la API) | Si cambia datos existentes: test que siembra el estado viejo y verifica el nuevo |
 | Un job, un barrido, un reintento | Test que lo corre **dos veces** (idempotencia) y uno que lo hace fallar a mitad | `sweep-robustness.test.ts`, `storage-export-retry.test.ts` |
-| Una carrera (dos pedidos a la vez) | Test que fuerza el orden; **en PGlite pasar no prueba nada** de concurrencia real | `crm-writeback-race.test.ts`, `ai-metadata-races.test.ts` |
+| Una carrera (dos pedidos a la vez) | Test que fuerza el orden; **en PGlite pasar no prueba nada** de concurrencia real | `crm-writeback-race.test.ts`, `ai-metadata-races.test.ts`. Si la carrera es entre transacciones (candados de fila, lo que ve un UPDATE en READ COMMITTED), contra un Postgres real y descartable (`test-support/pg-real.ts`; pide `postgresql` instalado): un trigger de prueba con `pg_sleep` frena una transacción en el punto justo, como `auditoria-oauth-revocaciones-pg.test.ts` |
 | Un destino saliente (webhook, Slack, S3, URL de un PDF) | Caso en `ssrf.test.ts`: IP interna, nombre que resuelve a una interna, redirect | — |
 | Una ruta con un secreto en el path o la query, o un parámetro con un dato personal | Caso en `redact.test.ts` | Y la ruta en `lib/redact.ts` (`SECRET_AFTER`, `SECRET_PARAMS` o `PII_PARAMS`) |
 | Una clave nueva que lleva un dato personal en los logs (`PII_KEY_ENDINGS`, `PII_KEYS` de `lib/redact.ts`) | Caso en el `it.each` de `redact.test.ts`, visto censurado en la línea de pino | — |

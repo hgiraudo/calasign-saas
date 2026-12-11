@@ -14,7 +14,11 @@ export async function registerSpa(app: FastifyInstance, opts: SpaOptions): Promi
   await app.register(fastifyStatic, {
     root: opts.root,
     wildcard: true,
+    // "/" no lo sirve @fastify/static (saldría con "public, max-age=0" y sin la marca del dominio): cae en el
+    // manejador de abajo como cualquier otra página de la app. (Con index: false respondería 403.)
+    allowedPath: (path) => path !== "/",
     setHeaders(res, path) {
+      if (path.endsWith("/index.html")) res.header("cache-control", "no-cache");
       if (path.endsWith(".mjs")) res.header("content-type", "text/javascript; charset=utf-8");
       // PWA: el service worker y el manifest se revalidan siempre (si no, una versión vieja queda pegada).
       if (path.endsWith("/sw.js") || path.endsWith(".webmanifest") || path.endsWith("/offline.html") || path.endsWith("/offline.css"))

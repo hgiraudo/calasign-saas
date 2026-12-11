@@ -34,6 +34,23 @@ describe("SPA fallback", () => {
     expect(r.body).toContain("<title>CalaSign</title>");
   });
 
+  it("la raíz pasa por el mismo camino: no-cache y la marca del dominio (ZAP 10015 en dev, 11-Dic-2026)", async () => {
+    // Antes @fastify/static servía "/" con su index.html y "public, max-age=0", sin pasar por la marca blanca.
+    const r = await (await app()).inject("/");
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["cache-control"]).toBe("no-cache");
+    expect(r.body).toContain("<title>CalaSign</title>");
+    const branded = await (await app(true)).inject("/");
+    expect(branded.statusCode).toBe(200);
+    expect(branded.headers["cache-control"]).toBe("no-cache");
+    expect(branded.body).toContain("<title>Marca</title>");
+    expect((await (await app(true)).inject("/?utm_source=mail")).body).toContain("<title>Marca</title>");
+    // /index.html pedido directo sigue siendo un archivo, pero también se revalida.
+    const direct = await (await app()).inject("/index.html");
+    expect(direct.statusCode).toBe(200);
+    expect(direct.headers["cache-control"]).toBe("no-cache");
+  });
+
   it("HEAD de una ruta de la app responde como GET (200, sin cuerpo)", async () => {
     const a = await app();
     const r = await a.inject({ method: "HEAD", url: "/s/token-de-firma" });

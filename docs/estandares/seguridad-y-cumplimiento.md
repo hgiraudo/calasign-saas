@@ -199,6 +199,13 @@ por diseño (CORS `*` de `/oauth/*` para clientes MCP, `client_secret_basic`, XS
 (CSP, HSTS, `nosniff`, `frame-ancestors 'none'`), TLS sin problemas altos; testssl marca BREACH (gzip) como medio:
 aceptado, el HTML comprimido no mezcla secretos con texto del atacante.
 
+**11-Dic-2026: la raíz `/` de la web.** ZAP pasivo sobre dev marcaba (informativa, 10015) `public, max-age=0` en `/`:
+`@fastify/static` servía su `index.html` directo, sin el `no-cache` del resto de las páginas y **sin la marca del
+dominio** (una marca blanca abierta en `/`, que es el `start_url` de su manifest, cargaba la portada de la
+plataforma). Ahora `/` cae en el manejador de páginas como cualquier ruta de la app y `/index.html` pedido directo
+también sale con `no-cache` (`apps/api/src/spa.ts`, `allowedPath`; test en `spa-fallback.test.ts`). La instancia
+de 10015 que queda en dev es el `no-cache` puesto a propósito en `/manifest.webmanifest` (la PWA lo revalida siempre).
+
 **CSP sin `'unsafe-inline'` en `style-src` (3-Nov-2026).** Queda `style-src 'self' https://fonts.googleapis.com` en
 toda respuesta de la API y de la web: un HTML inyectado ya no puede meter `<style>` (leer tokens de la página con
 selectores de atributo, tapar o mover botones) ni `style="…"`. Lo que lo necesitaba y cómo quedó:

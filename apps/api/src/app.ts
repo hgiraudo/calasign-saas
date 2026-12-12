@@ -71,6 +71,16 @@ export function withTurnstile(csp: string, origin: string): string {
   return addCspSource(addCspSource(csp, "script-src", origin), "frame-src", origin);
 }
 
+// @fastify/busboy avisa de un multipart mal armado con un Error suelto, sin código ni statusCode (Dicer.js y
+// types/multipart.js). Si el archivo cortado es chico, toBuffer() ve antes el cierre del stream de la parte
+// (ERR_STREAM_PREMATURE_CLOSE); ese código también lo da cualquier otro stream, así que sólo vale en un multipart.
+const MALFORMED_MULTIPART =
+  /^(Unexpected end of multipart data|(Part|Preamble) terminated early due to unexpected end of multipart data|Multipart: Boundary not found)$/;
+function isMalformedMultipart(err: Error, req: FastifyRequest): boolean {
+  if (!req.isMultipart()) return false;
+  return MALFORMED_MULTIPART.test(err.message) || (err as { code?: unknown }).code === "ERR_STREAM_PREMATURE_CLOSE";
+}
+
 export async function buildApp(deps: { db: Db; blobs: BlobStore; logger?: boolean | object }) {
   // Logs sin secretos ni datos personales (SEG-20): los tokens de firma, invitaciones, códigos y credenciales viajan en
   // la URL o en headers, y un objeto logueado puede llevar el correo o el documento de una persona.
@@ -245,6 +255,13 @@ export async function buildApp(deps: { db: Db; blobs: BlobStore; logger?: boolea
       return reply.code(400).send({ error: { code: "invalid_date", message: "Fecha fuera de rango o inválida" } });
     if (pgCode === "22021" || pgCode === "22P05")
       return reply.code(400).send({ error: { code: "invalid_text", message: "El texto contiene caracteres no admitidos" } });
+    // Formulario de subida cortado, sin partes o sin boundary: es del pedido, no del servidor.
+    if (isMalformedMultipart(err, req)) {
+      req.log.warn({ err }, "multipart incompleto o mal armado");
+      return reply.code(400).send({
+        error: { code: "invalid_multipart", message: "El formulario de la subida llegó incompleto o mal armado: volvé a enviar el archivo" },
+      });
+    }
     const fe = err as FastifyError;
     if (fe.statusCode && fe.statusCode < 500) {
       return reply.code(fe.statusCode).send({ error: { code: fe.code ?? "bad_request", message: fe.message } });

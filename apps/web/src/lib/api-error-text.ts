@@ -282,6 +282,10 @@ export const MORE_CODE_TEXT: Record<string, { "pt-BR": string; en: string }> = {
     en: "Upload a PDF: Word document conversion isn't available.",
   },
   file_required: { "pt-BR": "Falta o arquivo.", en: "The file is missing." },
+  invalid_multipart: {
+    "pt-BR": "O envio chegou incompleto: envie o arquivo novamente.",
+    en: "The upload arrived incomplete: send the file again.",
+  },
   duplicate: { "pt-BR": "Esse PDF já está no repositório.", en: "That PDF is already in the repository." },
   duplicate_document: { "pt-BR": "Uma parte de arquivo foi usada em mais de um documento.", en: "A file part was used in more than one document." },
   duplicate_part: { "pt-BR": "Há uma parte repetida no envio.", en: "A part is repeated in the upload." },

@@ -209,6 +209,12 @@ plataforma). Ahora `/` cae en el manejador de páginas como cualquier ruta de la
 también sale con `no-cache` (`apps/api/src/spa.ts`, `allowedPath`; test en `spa-fallback.test.ts`). La instancia
 de 10015 que queda en dev es el `no-cache` puesto a propósito en `/manifest.webmanifest` (la PWA lo revalida siempre).
 
+**12-Dic-2026: multipart cortado o mal armado.** ZAP activo no lo marcaba, pero el `api.log` de su corrida tenía ~510
+«error no controlado» por noche: un formulario de subida incompleto, sin partes o sin `boundary` hacía tirar a busboy un `Error`
+sin código, y la API respondía **500** `internal_error` a un error del pedido (y llenaba el log de errores falsos). Ahora es
+**400** `invalid_multipart` en todas las rutas de subida (`isMalformedMultipart` en `apps/api/src/app.ts`; test en
+`upload-limits.test.ts`). Al revisar el DAST, mirar también los `"level":50` de `api.log`, no sólo `zap.json`.
+
 **CSP sin `'unsafe-inline'` en `style-src` (3-Nov-2026).** Queda `style-src 'self' https://fonts.googleapis.com` en
 toda respuesta de la API y de la web: un HTML inyectado ya no puede meter `<style>` (leer tokens de la página con
 selectores de atributo, tapar o mover botones) ni `style="…"`. Lo que lo necesitaba y cómo quedó:

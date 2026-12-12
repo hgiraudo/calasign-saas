@@ -191,6 +191,12 @@ export const ERRORS: Record<string, Err> = {
     summary: "Idempotency-Key de más de 200 caracteres",
   },
   file_required: { status: 400, code: "file_required", message: "Falta el archivo (campo 'file')", summary: "Falta el campo file del multipart" },
+  invalid_multipart: {
+    status: 400,
+    code: "invalid_multipart",
+    message: "El formulario de la subida llegó incompleto o mal armado: volvé a enviar el archivo",
+    summary: "El multipart está cortado, no tiene partes o le falta el boundary",
+  },
   not_pdf: {
     status: 400,
     code: "not_pdf",
@@ -1464,6 +1470,7 @@ export function errorResponses(op: Op, oauthDenied: boolean): Record<string, unk
   }
   if (op.multipart) {
     add("file_required");
+    add("invalid_multipart");
     add("file_too_large");
   }
   for (const c of op.errors ?? []) add(c);

@@ -101,6 +101,34 @@ describe("multipart", () => {
     expect(res.statusCode).toBe(201);
     expect(res.json().documents).toHaveLength(10);
   });
+
+  // Los errores del parser (busboy) son Error sueltos, sin código ni statusCode: caían en el 500 «error no controlado»
+  // (el DAST de la noche dejaba ~500 en el log de la API).
+  describe("formulario cortado o mal armado: 400 invalid_multipart, no 500", () => {
+    const whole = () => multipart([{ name: "file", value: pdf, filename: "a.pdf" }]);
+    const cases: [string, () => ReturnType<typeof multipart>][] = [
+      // Chico y grande llegan con errores distintos: cierre del stream de la parte o «terminated early» de busboy.
+      ["cortado en medio de un archivo chico", () => ({ ...whole(), payload: whole().payload.subarray(0, 300) })],
+      [
+        "cortado en medio de un archivo grande",
+        () => {
+          const m = multipart([{ name: "file", value: Buffer.alloc(300_000, "x"), filename: "a.pdf" }]);
+          return { ...m, payload: m.payload.subarray(0, 200_000) };
+        },
+      ],
+      ["cortado en la cabecera de la parte", () => ({ ...whole(), payload: whole().payload.subarray(0, 40) })],
+      ["sin ninguna parte", () => ({ ...whole(), payload: Buffer.from("no es un formulario") })],
+      ["sin boundary", () => ({ ...whole(), headers: { ...auth, "content-type": "multipart/form-data" } })],
+    ];
+    it.each(cases)("%s", async (_name, build) => {
+      const id = await draft();
+      for (const url of [`/v1/envelopes/${id}/documents`, "/v1/envelopes"]) {
+        const res = await app.inject({ method: "POST", url, ...build() });
+        expect(res.statusCode, `${url}: ${res.body}`).toBe(400);
+        expect(res.json().error.code).toBe("invalid_multipart");
+      }
+    });
+  });
 });
 
 describe("PDFs procesándose a la vez", () => {
